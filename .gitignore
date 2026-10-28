@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Generated documentation stays local
+*.docx
+output/
+outputs/
+*_Documentation/
+
+# AA360 exports may contain internal data
+*.zip
+*.bxr*
+Automation Anywhere/
+
+# IDE and OS
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Temporary artifacts
+*.tmp
+*.log
+map-*.png
