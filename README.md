@@ -1,6 +1,6 @@
 # Sherlock
 
-![Version](https://img.shields.io/badge/version-2026.10.28-17365D)
+![Version](https://img.shields.io/badge/version-2026.10.29-17365D)
 ![Python](https://img.shields.io/badge/python-3.11%2B-2F75B5)
 
 **Sherlock** is a custom GitHub Copilot agent and Python package that investigates Automation Anywhere 360 exports and produces concise, validated Word documentation with detailed business-process maps.
@@ -10,6 +10,10 @@
 ## Capabilities
 
 - Reads original AA360 ZIPs, extracted exports, or individual task-bot definitions.
+- Streams ZIP64 exports in place; it does not extract multi-gigabyte archives.
+- Reads only the manifest and selected task-bot JSON while indexing other resources by metadata.
+- Caches normalized bot models using archive/task fingerprints for repeated runs.
+- Produces a small strictly redacted evidence bundle when remote-only analysis is necessary.
 - Discovers master bots, subtasks, shared components, resources, and unresolved references.
 - Reconstructs bot calls from manifests and action configurations.
 - Builds an orchestration map and a detailed process map for every bot.
@@ -61,6 +65,31 @@ Direct CLI usage:
 python -m sherlock_aa360 "$HOME\Downloads\Export.zip" --output "..\My_Process_Documentation\My_Process_AA360_Documentation.docx"
 ```
 
+## Large exports
+
+Do not attach multi-gigabyte AA360 exports to chat. Give Sherlock the local path or filename. The archive stays on the machine.
+
+Sherlock opens the ZIP central directory, reads `manifest.json`, streams only task-bot JSON definitions, and leaves JARs, screenshots, workbooks, drivers and other binary resources untouched.
+
+Create a small upload-safe evidence bundle without generating Word output:
+
+```powershell
+python -m sherlock_aa360 "$HOME\Downloads\Export.zip" `
+    --evidence-bundle ".\My_Process_Evidence.json" `
+    --bundle-redaction strict `
+    --bundle-only
+```
+
+Available controls:
+
+- `--cache-dir` — override the normalized-model cache location.
+- `--no-cache` — force a fresh selective parse.
+- `--max-json-mb` — limit each selected JSON entry.
+- `--bundle-redaction strict` — redact emails, local paths, servers, SQL and literal secrets.
+- `--bundle-redaction secrets` — retain business configuration while redacting literal secrets only.
+
+See [large-export architecture](docs/large-export-architecture.md) for safety, caching and remote-analysis details.
+
 ## Business workflow
 
 ```mermaid
@@ -92,6 +121,8 @@ The agent and skill are also suitable for personal-profile installation so Sherl
 python -m pip install -e ".[dev]"
 python -m pytest
 ```
+
+The v2026.10.29 suite contains six tests, including a synthetic large ZIP with an ignored multi-megabyte binary payload and path-traversal entry, plus compression-ratio rejection.
 
 An optional [GitHub Actions CI template](docs/github-actions-ci-template.yml) is included. Copy it to `.github/workflows/ci.yml` using credentials that have GitHub's separate `workflow` scope to enable hosted CI.
 

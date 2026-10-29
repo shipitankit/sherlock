@@ -1,6 +1,9 @@
 import json
+import os
+import zipfile
 from pathlib import Path
 
+import pytest
 from docx import Document
 
 from sherlock_aa360 import generator
@@ -145,3 +148,158 @@ def test_multibot_document_and_maps(tmp_path: Path) -> None:
     assert len(action_rows) == 3
     assert image_count == 3
     assert document.tables == []
+
+
+def build_large_test_zip(path: Path) -> None:
+    master_repo = "Automation Anywhere\\Bots\\Large Demo\\Main Bot"
+    child_repo = "Automation Anywhere\\Bots\\Large Demo\\Email Bot"
+    manifest = {
+        "files": [
+            {
+                "path": master_repo,
+                "contentType": "application/vnd.aa.taskbot",
+                "manualDependencies": [],
+                "scannedDependencies": [child_repo],
+            },
+            {
+                "path": child_repo,
+                "contentType": "application/vnd.aa.taskbot",
+                "manualDependencies": [],
+                "scannedDependencies": [],
+            },
+            {
+                "path": "Automation Anywhere\\Bots\\Large Demo\\payload.bin",
+                "contentType": "application/octet-stream",
+                "manualDependencies": [],
+                "scannedDependencies": [],
+            },
+        ],
+        "packages": [],
+    }
+    master = {
+        "triggers": [],
+        "nodes": [
+            {
+                "uid": "task-1",
+                "packageName": "TaskBot",
+                "commandName": "runTask",
+                "disabled": False,
+                "attributes": [
+                    {
+                        "name": "taskPath",
+                        "value": typed("repository:///Automation%20Anywhere/Bots/Large%20Demo/Email%20Bot"),
+                    }
+                ],
+            }
+        ],
+        "variables": [],
+        "packages": [],
+    }
+    child = {
+        "triggers": [],
+        "nodes": [
+            {
+                "uid": "email-1",
+                "packageName": "Email",
+                "commandName": "sendMail",
+                "disabled": False,
+                "attributes": [
+                    {"name": "toAddress", "value": typed("business@example.com")},
+                    {"name": "subject", "value": typed("Large demo completed")},
+                    {"name": "message", "value": typed("<p>Completed successfully.</p>")},
+                ],
+            },
+            {
+                "uid": "db-1",
+                "packageName": "Database",
+                "commandName": "sqlQuery",
+                "disabled": False,
+                "attributes": [
+                    {"name": "server", "value": typed("internal-db-01")},
+                    {"name": "query", "value": typed("select * from private.Table")},
+                    {"name": "filePath", "value": typed("P:\\Private\\Output.csv")},
+                ],
+            },
+        ],
+        "variables": [],
+        "packages": [],
+    }
+    with zipfile.ZipFile(path, "w", allowZip64=True, compression=zipfile.ZIP_DEFLATED) as zipped:
+        zipped.writestr("manifest.json", json.dumps(manifest))
+        zipped.writestr(master_repo.replace("\\", "/"), json.dumps(master))
+        zipped.writestr(child_repo.replace("\\", "/"), json.dumps(child))
+        zipped.writestr("Automation Anywhere/Bots/Large Demo/payload.bin", os.urandom(2 * 1024 * 1024))
+        zipped.writestr("../../never-extracted.txt", "This entry must never be extracted")
+
+
+def test_large_zip_streams_selected_json_and_uses_cache(tmp_path: Path) -> None:
+    archive = tmp_path / "large-export.zip"
+    cache_dir = tmp_path / "cache"
+    build_large_test_zip(archive)
+
+    with generator.prepare_input(archive, cache_dir=cache_dir) as prepared:
+        first = generator.load_export(archive, prepared)
+    assert first.input_mode == "zip-stream"
+    assert first.cache_hit is False
+    assert len(first.bots) == 2
+    assert len(first.task_edges) == 1
+    assert first.selected_bytes_read < 50_000
+    assert archive.stat().st_size > first.selected_bytes_read
+    assert not (tmp_path.parent / "never-extracted.txt").exists()
+    assert len(list(cache_dir.glob("*.json"))) == 1
+
+    with generator.prepare_input(archive, cache_dir=cache_dir) as prepared:
+        second = generator.load_export(archive, prepared)
+    assert second.cache_hit is True
+    assert second.selected_bytes_read < first.selected_bytes_read
+    assert [bot.name for bot in second.bots] == [bot.name for bot in first.bots]
+
+
+def test_strict_evidence_bundle_is_small_and_redacted(tmp_path: Path) -> None:
+    archive = tmp_path / "large-export.zip"
+    build_large_test_zip(archive)
+    with generator.prepare_input(archive, cache_dir=tmp_path / "cache") as prepared:
+        model = generator.load_export(archive, prepared)
+
+    bundle = tmp_path / "evidence.json"
+    generator.write_evidence_bundle(model, bundle, "strict")
+    text = bundle.read_text(encoding="utf-8")
+    data = json.loads(text)
+
+    assert data["schema"] == generator.EVIDENCE_SCHEMA
+    assert bundle.stat().st_size < 100_000
+    assert "business@example.com" not in text
+    assert "internal-db-01" not in text
+    assert "select * from private.Table" not in text
+    assert "P:\\Private\\Output.csv" not in text
+    assert "payload.bin" in text
+
+
+def test_selected_json_with_suspicious_compression_ratio_is_rejected(tmp_path: Path) -> None:
+    archive = tmp_path / "suspicious.zip"
+    repo_path = "Automation Anywhere\\Bots\\Demo\\Highly Compressed Bot"
+    manifest = {
+        "files": [{"path": repo_path, "contentType": "application/vnd.aa.taskbot"}],
+        "packages": [],
+    }
+    task = {
+        "triggers": [],
+        "nodes": [
+            {
+                "uid": "comment-1",
+                "packageName": "Comment",
+                "commandName": "Comment",
+                "disabled": False,
+                "attributes": [{"name": "comment", "value": typed("A" * 1_000_000)}],
+            }
+        ],
+        "variables": [],
+        "packages": [],
+    }
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
+        zipped.writestr("manifest.json", json.dumps(manifest))
+        zipped.writestr(repo_path.replace("\\", "/"), json.dumps(task))
+
+    with generator.prepare_input(archive, cache_dir=tmp_path / "cache") as prepared:
+        with pytest.raises(ValueError, match="Suspicious compression ratio"):
+            generator.load_export(archive, prepared)

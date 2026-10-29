@@ -13,6 +13,8 @@ dist/
 output/
 outputs/
 *_Documentation/
+*_Evidence*.json
+.sherlock-cache/
 
 # AA360 exports may contain internal data
 *.zip

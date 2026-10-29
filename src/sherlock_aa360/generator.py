@@ -9,9 +9,9 @@ import hashlib
 import html as html_lib
 import json
 import math
+import os
 import re
 import sys
-import tempfile
 import urllib.parse
 import zipfile
 from collections import Counter, defaultdict, deque
@@ -80,6 +80,12 @@ BINARY_SUFFIXES = {
     ".exe",
 }
 CALL_PATTERN = re.compile(r"(?i)(run|execute|task|subtask|bot)")
+PARSER_VERSION = "2026.10.29"
+CACHE_SCHEMA = "sherlock-aa360-cache/v1"
+EVIDENCE_SCHEMA = "sherlock-aa360-evidence/v1"
+DEFAULT_MAX_JSON_BYTES = 50 * 1024 * 1024
+DEFAULT_MAX_ZIP_ENTRIES = 100_000
+DEFAULT_MAX_COMPRESSION_RATIO = 500.0
 
 
 @dataclass
@@ -109,6 +115,7 @@ class Bot:
     repo_path: str
     data: dict[str, Any]
     actions: list[Action]
+    source_bytes: bytes | None = field(default=None, repr=False)
 
     @property
     def name(self) -> str:
@@ -117,6 +124,9 @@ class Bot:
     @property
     def key(self) -> str:
         return normalize_reference(self.repo_path)
+
+    def definition_bytes(self) -> bytes:
+        return self.source_bytes if self.source_bytes is not None else self.path.read_bytes()
 
 
 @dataclass(frozen=True)
@@ -145,6 +155,12 @@ class ExportModel:
     resources: list[ResourceEdge]
     entries: list[str]
     generated_at: datetime
+    input_mode: str = "folder"
+    input_entries: int = 0
+    selected_bytes_read: int = 0
+    archive_uncompressed_bytes: int = 0
+    fingerprint: str = ""
+    cache_hit: bool = False
 
     @property
     def bot_by_key(self) -> dict[str, Bot]:
@@ -155,6 +171,10 @@ class ExportModel:
 class PreparedInput:
     root: Path
     explicit_task: Path | None
+    archive: Path | None = None
+    cache_dir: Path | None = None
+    use_cache: bool = True
+    max_json_bytes: int = DEFAULT_MAX_JSON_BYTES
 
 
 @dataclass
@@ -561,34 +581,199 @@ def find_manifest(root: Path) -> Path | None:
     return candidates[0] if candidates else None
 
 
-def safe_extract(archive: Path, destination: Path) -> None:
-    destination_resolved = destination.resolve()
-    with zipfile.ZipFile(archive) as zipped:
-        for item in zipped.infolist():
-            target = (destination / item.filename).resolve()
-            if destination_resolved not in target.parents and target != destination_resolved:
-                raise ValueError(f"Unsafe archive member: {item.filename}")
-        zipped.extractall(destination)
+def default_cache_dir() -> Path:
+    local = os.environ.get("LOCALAPPDATA")
+    return Path(local) / "Sherlock" / "cache" if local else Path.home() / ".cache" / "sherlock"
+
+
+def normalized_zip_name(value: str) -> str:
+    decoded = urllib.parse.unquote(clean_text(value)).replace("\\", "/")
+    return re.sub(r"/+", "/", decoded).lstrip("./").strip("/")
+
+
+def zip_member_index(infos: list[zipfile.ZipInfo]) -> dict[str, zipfile.ZipInfo]:
+    index: dict[str, zipfile.ZipInfo] = {}
+    for info in infos:
+        key = normalized_zip_name(info.filename).casefold()
+        if key and key not in index:
+            index[key] = info
+    return index
+
+
+def find_zip_manifest(infos: list[zipfile.ZipInfo]) -> zipfile.ZipInfo | None:
+    candidates = [
+        info
+        for info in infos
+        if not info.is_dir() and normalized_zip_name(info.filename).casefold().endswith("manifest.json")
+    ]
+    return min(candidates, key=lambda info: (len(PurePosixPath(normalized_zip_name(info.filename)).parts), len(info.filename))) if candidates else None
+
+
+def validate_selected_zip_entry(info: zipfile.ZipInfo, max_bytes: int) -> None:
+    if info.flag_bits & 0x1:
+        raise ValueError(f"Selected archive entry is encrypted and cannot be read: {info.filename}")
+    if info.file_size > max_bytes:
+        raise ValueError(
+            f"Selected JSON entry exceeds the {max_bytes / 1024 / 1024:.0f} MB safety limit: {info.filename}"
+        )
+    ratio = info.file_size / max(info.compress_size, 1)
+    if ratio > DEFAULT_MAX_COMPRESSION_RATIO:
+        raise ValueError(f"Suspicious compression ratio ({ratio:.0f}:1) for selected entry: {info.filename}")
+
+
+def read_zip_bytes(zipped: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int) -> bytes:
+    validate_selected_zip_entry(info, max_bytes)
+    with zipped.open(info, "r") as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f"Selected archive entry exceeded its read limit: {info.filename}")
+    return raw
+
+
+def parse_json_bytes(raw: bytes, label: str) -> dict[str, Any]:
+    try:
+        value = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid JSON in selected archive entry: {label}") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"Selected JSON entry is not an object: {label}")
+    return value
+
+
+def resolve_zip_member(
+    repo_path: str,
+    member_index: dict[str, zipfile.ZipInfo],
+    manifest_info: zipfile.ZipInfo | None,
+) -> zipfile.ZipInfo | None:
+    normalized = normalized_zip_name(repo_path).casefold()
+    if not normalized:
+        return None
+    prefixes = [""]
+    if manifest_info:
+        parent = str(PurePosixPath(normalized_zip_name(manifest_info.filename)).parent)
+        if parent not in ("", "."):
+            prefixes.insert(0, parent + "/")
+    for prefix in prefixes:
+        candidate = (prefix + normalized).casefold()
+        if candidate in member_index:
+            return member_index[candidate]
+    matches = [info for key, info in member_index.items() if key == normalized or key.endswith("/" + normalized)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def potential_task_infos(
+    infos: list[zipfile.ZipInfo],
+    manifest: dict[str, Any],
+    member_index: dict[str, zipfile.ZipInfo],
+    manifest_info: zipfile.ZipInfo | None,
+    max_json_bytes: int,
+) -> list[zipfile.ZipInfo]:
+    selected: dict[str, zipfile.ZipInfo] = {}
+    for record in manifest_file_map(manifest).values():
+        if record.get("contentType") != "application/vnd.aa.taskbot":
+            continue
+        for field_name in ("newPath", "path"):
+            info = resolve_zip_member(clean_text(record.get(field_name)), member_index, manifest_info)
+            if info:
+                selected[normalized_zip_name(info.filename).casefold()] = info
+                break
+    for info in infos:
+        name = normalized_zip_name(info.filename)
+        suffix = PurePosixPath(name).suffix.casefold()
+        if (
+            not info.is_dir()
+            and "automation anywhere/bots/" in name.casefold()
+            and suffix in {"", ".json", ".atmx", ".bot"}
+            and info.file_size <= max_json_bytes
+        ):
+            selected.setdefault(name.casefold(), info)
+    return sorted(selected.values(), key=lambda item: normalized_zip_name(item.filename).casefold())
+
+
+def archive_fingerprint(
+    archive: Path,
+    manifest_info: zipfile.ZipInfo | None,
+    task_infos: list[zipfile.ZipInfo],
+) -> str:
+    stat = archive.stat()
+    evidence = {
+        "parser": PARSER_VERSION,
+        "archive_name": archive.name,
+        "archive_size": stat.st_size,
+        "archive_mtime_ns": stat.st_mtime_ns,
+        "manifest": (
+            [manifest_info.filename, manifest_info.CRC, manifest_info.file_size, manifest_info.compress_size]
+            if manifest_info
+            else None
+        ),
+        "tasks": [
+            [info.filename, info.CRC, info.file_size, info.compress_size]
+            for info in task_infos
+        ],
+    }
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def load_cached_bots(cache_path: Path, fingerprint: str) -> list[tuple[str, dict[str, Any]]] | None:
+    try:
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if cached.get("schema") != CACHE_SCHEMA or cached.get("parser_version") != PARSER_VERSION:
+        return None
+    if cached.get("fingerprint") != fingerprint or not isinstance(cached.get("bots"), list):
+        return None
+    result = []
+    for bot in cached["bots"]:
+        if isinstance(bot, dict) and isinstance(bot.get("repo_path"), str) and is_task_data(bot.get("data")):
+            result.append((bot["repo_path"], bot["data"]))
+    return result or None
+
+
+def save_cached_bots(
+    cache_path: Path,
+    fingerprint: str,
+    bots: list[tuple[str, dict[str, Any]]],
+) -> None:
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": CACHE_SCHEMA,
+        "parser_version": PARSER_VERSION,
+        "fingerprint": fingerprint,
+        "created": datetime.now().astimezone().isoformat(),
+        "bots": [{"repo_path": repo_path, "data": data} for repo_path, data in bots],
+    }
+    temporary = cache_path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    temporary.replace(cache_path)
 
 
 @contextlib.contextmanager
-def prepare_input(source: Path) -> Iterator[PreparedInput]:
+def prepare_input(
+    source: Path,
+    cache_dir: Path | None = None,
+    use_cache: bool = True,
+    max_json_bytes: int = DEFAULT_MAX_JSON_BYTES,
+) -> Iterator[PreparedInput]:
     source = source.expanduser().resolve()
     if not source.exists():
         raise FileNotFoundError(f"AA360 export not found: {source}")
     if source.is_file() and zipfile.is_zipfile(source):
-        with tempfile.TemporaryDirectory(prefix="aa360_export_") as temporary:
-            root = Path(temporary)
-            safe_extract(source, root)
-            manifest = find_manifest(root)
-            yield PreparedInput(manifest.parent if manifest else root, None)
+        yield PreparedInput(
+            source,
+            None,
+            archive=source,
+            cache_dir=(cache_dir or default_cache_dir()).expanduser().resolve(),
+            use_cache=use_cache,
+            max_json_bytes=max_json_bytes,
+        )
         return
     if source.is_dir():
         manifest = find_manifest(source)
-        yield PreparedInput(manifest.parent if manifest else source, None)
+        yield PreparedInput(manifest.parent if manifest else source, None, cache_dir=cache_dir, use_cache=use_cache, max_json_bytes=max_json_bytes)
         return
     manifest = next((parent / "manifest.json" for parent in source.parents if (parent / "manifest.json").is_file()), None)
-    yield PreparedInput(manifest.parent if manifest else source.parent, source)
+    yield PreparedInput(manifest.parent if manifest else source.parent, source, cache_dir=cache_dir, use_cache=use_cache, max_json_bytes=max_json_bytes)
 
 
 def manifest_file_map(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -730,7 +915,111 @@ def find_entries(bots: list[Bot], edges: list[TaskEdge]) -> list[str]:
     return [bot.key for bot in roots]
 
 
+def virtual_repo_path(info: zipfile.ZipInfo, manifest_info: zipfile.ZipInfo | None) -> str:
+    name = normalized_zip_name(info.filename)
+    marker = "automation anywhere/"
+    index = name.casefold().find(marker)
+    if index >= 0:
+        name = name[index:]
+    elif manifest_info:
+        parent = str(PurePosixPath(normalized_zip_name(manifest_info.filename)).parent)
+        if parent not in ("", ".") and name.casefold().startswith((parent + "/").casefold()):
+            name = name[len(parent) + 1 :]
+    return name.replace("/", "\\")
+
+
+def load_zip_export(source: Path, prepared: PreparedInput) -> ExportModel:
+    selected_bytes = 0
+    with zipfile.ZipFile(source, "r", allowZip64=True) as zipped:
+        infos = zipped.infolist()
+        if len(infos) > DEFAULT_MAX_ZIP_ENTRIES:
+            raise ValueError(
+                f"Archive contains {len(infos):,} entries, above the {DEFAULT_MAX_ZIP_ENTRIES:,} safety limit."
+            )
+        member_index = zip_member_index(infos)
+        manifest_info = find_zip_manifest(infos)
+        manifest: dict[str, Any] = {}
+        if manifest_info:
+            raw_manifest = read_zip_bytes(zipped, manifest_info, prepared.max_json_bytes)
+            selected_bytes += len(raw_manifest)
+            manifest = parse_json_bytes(raw_manifest, manifest_info.filename)
+
+        task_infos = potential_task_infos(
+            infos,
+            manifest,
+            member_index,
+            manifest_info,
+            prepared.max_json_bytes,
+        )
+        if not task_infos:
+            raise ValueError("No task-bot candidates were found in the AA360 archive.")
+        fingerprint = archive_fingerprint(source, manifest_info, task_infos)
+        cache_path = (prepared.cache_dir or default_cache_dir()) / f"{fingerprint}.json"
+        cached = load_cached_bots(cache_path, fingerprint) if prepared.use_cache else None
+        cache_hit = cached is not None
+        loaded: list[tuple[str, dict[str, Any], bytes]] = []
+
+        if cached:
+            for repo_path, data in cached:
+                canonical = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                loaded.append((repo_path, data, canonical))
+        else:
+            declared_paths = {
+                normalize_reference(record.get("newPath") or record.get("path"))
+                for record in manifest_file_map(manifest).values()
+                if record.get("contentType") == "application/vnd.aa.taskbot"
+            }
+            for info in task_infos:
+                raw = read_zip_bytes(zipped, info, prepared.max_json_bytes)
+                selected_bytes += len(raw)
+                try:
+                    data = parse_json_bytes(raw, info.filename)
+                except ValueError:
+                    candidate_path = virtual_repo_path(info, manifest_info)
+                    if normalize_reference(candidate_path) in declared_paths:
+                        raise
+                    continue
+                if is_task_data(data):
+                    canonical = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                    loaded.append((virtual_repo_path(info, manifest_info), data, canonical))
+            if not loaded:
+                raise ValueError("No valid AA360 task-bot JSON definitions were found in the archive.")
+            if prepared.use_cache:
+                save_cached_bots(cache_path, fingerprint, [(repo_path, data) for repo_path, data, _ in loaded])
+
+        bots = [
+            Bot(
+                Path(repo_path),
+                repo_path,
+                data,
+                flatten_actions(data.get("nodes", [])),
+                source_bytes=raw,
+            )
+            for repo_path, data, raw in sorted(loaded, key=lambda item: normalize_reference(item[0]))
+        ]
+        task_edges, resources = build_dependencies(bots, manifest)
+        return ExportModel(
+            source=source,
+            root=source,
+            manifest_path=Path(manifest_info.filename) if manifest_info else None,
+            manifest=manifest,
+            bots=bots,
+            task_edges=task_edges,
+            resources=resources,
+            entries=find_entries(bots, task_edges),
+            generated_at=datetime.now().astimezone(),
+            input_mode="zip-stream",
+            input_entries=len(infos),
+            selected_bytes_read=selected_bytes,
+            archive_uncompressed_bytes=sum(info.file_size for info in infos),
+            fingerprint=fingerprint,
+            cache_hit=cache_hit,
+        )
+
+
 def load_export(source: Path, prepared: PreparedInput) -> ExportModel:
+    if prepared.archive:
+        return load_zip_export(source, prepared)
     manifest_path = find_manifest(prepared.root)
     manifest = read_json(manifest_path) if manifest_path else {}
     manifest = manifest or {}
@@ -746,6 +1035,10 @@ def load_export(source: Path, prepared: PreparedInput) -> ExportModel:
         resources=resources,
         entries=find_entries(bots, task_edges),
         generated_at=datetime.now().astimezone(),
+        input_mode="task-file" if prepared.explicit_task else "folder",
+        fingerprint=hashlib.sha256(
+            "|".join(f"{bot.repo_path}:{hashlib.sha256(bot.definition_bytes()).hexdigest()}" for bot in bots).encode("utf-8")
+        ).hexdigest(),
     )
 
 
@@ -1850,6 +2143,126 @@ def summarize_resources(resources: list[ResourceEdge]) -> list[str]:
     return summaries
 
 
+def strict_bundle_value(name: str, value: str) -> str:
+    normalized_name = re.sub(r"[^a-z0-9]", "", name.casefold())
+    if normalized_name == "resource":
+        if " under " in value:
+            return value.split(" under ", 1)[0] + " under [REPOSITORY FOLDER REDACTED]"
+        return PurePosixPath(display_path(value)).name or "[RESOURCE]"
+    if any(term in normalized_name for term in ("email", "address", "mailbox", "recipient", "replyto", "cc", "bcc")):
+        return "[EMAIL REDACTED]" if value not in ('""', "(not set)") else value
+    if any(term in normalized_name for term in ("server", "hostname", "connectionstring")):
+        return "[SERVER REDACTED]" if value not in ('""', "(not set)") else value
+    if "query" in normalized_name or normalized_name in {"sql", "statement"}:
+        return "[SQL REDACTED]" if value not in ('""', "(not set)") else value
+    text = re.sub(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[EMAIL REDACTED]", value)
+    text = re.sub(r"(?i)(?:file:/+)?[A-Z]:[\\/][^|;\n]+", "[LOCAL PATH REDACTED]", text)
+    text = re.sub(r"\\\\[^\\\s]+\\[^|;\n]+", "[UNC PATH REDACTED]", text)
+    text = re.sub(r"(?i)repository:/+[^|;\n]+", "[REPOSITORY PATH REDACTED]", text)
+    text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[IP REDACTED]", text)
+    return text
+
+
+def strict_bundle_application(value: str) -> str:
+    return re.sub(r"(?i)(SQL Server)\s*\([^)]*\)", r"\1 ([SERVER REDACTED])", value)
+
+
+def write_evidence_bundle(model: ExportModel, output: Path, redaction: str = "strict") -> None:
+    strict = redaction == "strict"
+    bot_by_key = model.bot_by_key
+    bots_payload = []
+    for bot in model.bots:
+        stages = build_detailed_process_stages(bot, model)
+        actions = []
+        for action in bot.actions:
+            configs = [
+                {
+                    "name": name,
+                    "value": strict_bundle_value(name, value) if strict else value,
+                }
+                for name, value in compact_configs(action.node)
+            ]
+            actions.append(
+                {
+                    "sequence": action.sequence,
+                    "hierarchy": action.hierarchy,
+                    "depth": action.depth,
+                    "relation": action.relation,
+                    "status": "enabled" if action.enabled else "disabled",
+                    "title": action_title(action),
+                    "configuration": configs,
+                }
+            )
+        bots_payload.append(
+            {
+                "name": bot.name,
+                "role": bot_role(bot, model),
+                "purpose": bot_purpose(bot, model),
+                "applications": [
+                    strict_bundle_application(value) if strict else value
+                    for value in bot_applications(bot, model)
+                ],
+                "action_count": len(bot.actions),
+                "stages": [
+                    {
+                        "sequence": index,
+                        "title": stage.title,
+                        "detail": strict_bundle_value("detail", stage.detail) if strict else stage.detail,
+                        "application": strict_bundle_application(stage.application) if strict else stage.application,
+                        "action_count": stage.action_count,
+                    }
+                    for index, stage in enumerate(stages, start=1)
+                ],
+                "actions": actions,
+            }
+        )
+
+    unresolved = [
+        resource.target
+        for resource in model.resources
+        if resource.kind == "Unresolved task/subtask reference"
+    ]
+    payload = {
+        "schema": EVIDENCE_SCHEMA,
+        "parser_version": PARSER_VERSION,
+        "created": datetime.now().astimezone().isoformat(),
+        "source": model.source.name,
+        "source_fingerprint": model.fingerprint,
+        "redaction": redaction,
+        "summary": {
+            "input_mode": model.input_mode,
+            "archive_entries": model.input_entries,
+            "archive_uncompressed_bytes": model.archive_uncompressed_bytes,
+            "selected_bytes_read": model.selected_bytes_read,
+            "cache_hit": model.cache_hit,
+            "bot_count": len(model.bots),
+            "action_count": sum(len(bot.actions) for bot in model.bots),
+            "entry_bots": [bot_by_key[key].name for key in model.entries],
+            "relationship_count": len(model.task_edges),
+            "resource_dependency_count": len(model.resources),
+        },
+        "relationships": [
+            {
+                "source": bot_by_key[edge.source].name,
+                "relationship": edge.kind,
+                "target": bot_by_key[edge.target].name,
+            }
+            for edge in model.task_edges
+        ],
+        "resource_summary": [
+            strict_bundle_value("resource", value) if strict else value
+            for value in summarize_resources(model.resources)
+        ],
+        "unresolved_task_references": [
+            PurePosixPath(display_path(value)).name if strict else value
+            for value in unresolved
+        ],
+        "bots": bots_payload,
+    }
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def write_document(model: ExportModel, output: Path) -> None:
     document = Document()
     document.core_properties.title = "AA360 Process Map and Action Documentation"
@@ -1996,7 +2409,7 @@ def write_document(model: ExportModel, output: Path) -> None:
     document.add_heading("4. Documentation Notes", level=1)
     digest = hashlib.sha256()
     for bot in model.bots:
-        digest.update(bot.path.read_bytes())
+        digest.update(bot.definition_bytes())
     notes = [
         "Package and variable inventories are intentionally omitted because usage is shown directly in the action rows.",
         "Process maps preserve the discovered business sequence and identify the responsible application, specific operation, purpose, action coverage, bot role, and conditional paths.",
@@ -2008,6 +2421,12 @@ def write_document(model: ExportModel, output: Path) -> None:
         f"Combined task-definition SHA-256: {digest.hexdigest()}",
         f"Generated: {model.generated_at.strftime('%Y-%m-%d %H:%M:%S %Z')}",
     ]
+    if model.input_mode == "zip-stream":
+        notes.insert(
+            0,
+            f"Large-export mode indexed {model.input_entries:,} ZIP entries and read only {model.selected_bytes_read:,} selected manifest/task bytes; full extraction was avoided.",
+        )
+        notes.insert(1, f"Normalized-model cache: {'hit' if model.cache_hit else 'miss/write'}. Archive fingerprint: {model.fingerprint}.")
     for note in notes:
         document.add_paragraph(note, style="List Bullet")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -2077,6 +2496,22 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="AA360 export ZIP, extracted export folder, or task-bot file")
     parser.add_argument("--output", type=Path, help="Output .docx path")
+    parser.add_argument("--cache-dir", type=Path, help="Normalized-model cache directory")
+    parser.add_argument("--no-cache", action="store_true", help="Disable normalized-model cache reads and writes")
+    parser.add_argument(
+        "--max-json-mb",
+        type=int,
+        default=DEFAULT_MAX_JSON_BYTES // 1024 // 1024,
+        help="Maximum size of a selected manifest/task JSON entry (default: 50 MB)",
+    )
+    parser.add_argument("--evidence-bundle", type=Path, help="Write a small sanitized JSON evidence bundle for remote analysis")
+    parser.add_argument(
+        "--bundle-redaction",
+        choices=("strict", "secrets"),
+        default="strict",
+        help="Evidence-bundle redaction profile (default: strict)",
+    )
+    parser.add_argument("--bundle-only", action="store_true", help="Create the evidence bundle without generating DOCX")
     return parser.parse_args()
 
 
@@ -2084,15 +2519,31 @@ def main() -> int:
     args = parse_args()
     source = args.source.expanduser().resolve()
     output = (args.output or default_output(source)).expanduser().resolve()
+    if args.bundle_only and not args.evidence_bundle:
+        print("ERROR: --bundle-only requires --evidence-bundle.", file=sys.stderr)
+        return 2
+    if args.max_json_mb < 1:
+        print("ERROR: --max-json-mb must be at least 1.", file=sys.stderr)
+        return 2
     try:
-        with prepare_input(source) as prepared:
+        with prepare_input(
+            source,
+            cache_dir=args.cache_dir,
+            use_cache=not args.no_cache,
+            max_json_bytes=args.max_json_mb * 1024 * 1024,
+        ) as prepared:
             model = load_export(source, prepared)
-            write_document(model, output)
-            errors = validate_document(model, output)
-            if errors:
-                for error in errors:
-                    print(f"ERROR: {error}", file=sys.stderr)
-                return 1
+            if args.evidence_bundle:
+                bundle_path = args.evidence_bundle.expanduser().resolve()
+                write_evidence_bundle(model, bundle_path, args.bundle_redaction)
+                print(f"Evidence bundle: {bundle_path} ({bundle_path.stat().st_size:,} bytes, {args.bundle_redaction} redaction)")
+            if not args.bundle_only:
+                write_document(model, output)
+                errors = validate_document(model, output)
+                if errors:
+                    for error in errors:
+                        print(f"ERROR: {error}", file=sys.stderr)
+                    return 1
             print(f"Task bots: {len(model.bots)}")
             print(f"Entry bots: {', '.join(model.bot_by_key[key].name for key in model.entries)}")
             print(f"Task relationships: {len(model.task_edges)}")
@@ -2103,7 +2554,16 @@ def main() -> int:
             print(f"Actions: {len(actions)}")
             print(f"Recorder actions streamlined: {sum(action.package == 'Recorder' for action in actions)}")
             print(f"Detailed process-map stages: {sum(len(build_detailed_process_stages(bot, model)) for bot in model.bots)}")
-            print(f"Word: {output} ({output.stat().st_size:,} bytes)")
+            print(f"Input mode: {model.input_mode}")
+            if model.input_mode == "zip-stream":
+                archive_size = source.stat().st_size
+                percentage = (model.selected_bytes_read / archive_size * 100) if archive_size else 0
+                print(f"Archive entries indexed: {model.input_entries:,}")
+                print(f"Selected bytes read: {model.selected_bytes_read:,} of {archive_size:,} ({percentage:.4f}%)")
+                print("Full extraction: avoided")
+                print(f"Normalized cache: {'hit' if model.cache_hit else ('disabled' if args.no_cache else 'miss/write')}")
+            if not args.bundle_only:
+                print(f"Word: {output} ({output.stat().st_size:,} bytes)")
             return 0
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

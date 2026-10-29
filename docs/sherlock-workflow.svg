@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="780" viewBox="0 0 1600 780" role="img" aria-labelledby="title desc">
   <title id="title">Sherlock AA360 documentation workflow</title>
-  <desc id="desc">A detailed flow from AA360 export investigation through dependency reconstruction, business mapping, document generation, validation, and local-only Word output.</desc>
+  <desc id="desc">A local-first flow that indexes an AA360 ZIP without extraction, streams task definitions, caches the normalized process model, and creates local Word documentation or a small strict evidence bundle.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#f7f9fc"/>
@@ -46,50 +46,50 @@
       <rect width="260" height="145" rx="22" fill="#fff" stroke="#4472c4" stroke-width="4"/>
       <rect width="16" height="145" rx="8" fill="#4472c4"/>
       <circle cx="50" cy="42" r="25" fill="#4472c4"/><text x="50" y="47" text-anchor="middle" class="badge">ZIP</text>
-      <text x="88" y="39" class="step">AA360 export</text>
-      <text x="32" y="86" class="detail">ZIP, extracted folder or</text><text x="32" y="109" class="detail">task-bot definition</text>
+      <text x="88" y="39" class="step">Local export path</text>
+      <text x="32" y="86" class="detail">ZIP64, extracted folder</text><text x="32" y="109" class="detail">or task definition</text>
     </g>
     <g transform="translate(375 185)">
       <rect width="310" height="145" rx="22" fill="#fff" stroke="#2f75b5" stroke-width="4"/>
       <rect width="16" height="145" rx="8" fill="#2f75b5"/>
-      <circle cx="50" cy="42" r="25" fill="#2f75b5"/><text x="50" y="47" text-anchor="middle" class="badge">BOT</text>
-      <text x="88" y="39" class="step">Discover components</text>
-      <text x="32" y="86" class="detail">Bots, subtasks, resources</text><text x="32" y="109" class="detail">and unresolved references</text>
+      <circle cx="50" cy="42" r="25" fill="#2f75b5"/><text x="50" y="47" text-anchor="middle" class="badge">IDX</text>
+      <text x="88" y="39" class="step">Index without extraction</text>
+      <text x="32" y="86" class="detail">Central directory, manifest</text><text x="32" y="109" class="detail">and resource metadata</text>
     </g>
     <g transform="translate(745 185)">
       <rect width="310" height="145" rx="22" fill="#fff" stroke="#674ea7" stroke-width="4"/>
       <rect width="16" height="145" rx="8" fill="#674ea7"/>
-      <circle cx="50" cy="42" r="25" fill="#674ea7"/><text x="50" y="47" text-anchor="middle" class="badge">MAP</text>
-      <text x="88" y="39" class="step">Reconstruct process</text>
-      <text x="32" y="86" class="detail">Calls, dependencies, entry</text><text x="32" y="109" class="detail">bots and execution order</text>
+      <circle cx="50" cy="42" r="25" fill="#674ea7"/><text x="50" y="47" text-anchor="middle" class="badge">JSON</text>
+      <text x="88" y="39" class="step">Stream task definitions</text>
+      <text x="32" y="86" class="detail">Selected JSON only;</text><text x="32" y="109" class="detail">large binaries remain unread</text>
     </g>
     <g transform="translate(1115 185)">
       <rect width="310" height="145" rx="22" fill="#fff" stroke="#c65911" stroke-width="4"/>
       <rect width="16" height="145" rx="8" fill="#c65911"/>
       <circle cx="50" cy="42" r="25" fill="#c65911"/><text x="50" y="47" text-anchor="middle" class="badge">APP</text>
-      <text x="88" y="39" class="step">Infer business stages</text>
-      <text x="32" y="86" class="detail">Applications, operations,</text><text x="32" y="109" class="detail">outputs and exception paths</text>
+      <text x="88" y="39" class="step">Model business process</text>
+      <text x="32" y="86" class="detail">Dependencies, applications,</text><text x="32" y="109" class="detail">operations and Catch paths</text>
     </g>
     <g transform="translate(1115 425)">
       <rect width="310" height="145" rx="22" fill="#fff" stroke="#008c95" stroke-width="4"/>
       <rect width="16" height="145" rx="8" fill="#008c95"/>
       <circle cx="50" cy="42" r="25" fill="#008c95"/><text x="50" y="47" text-anchor="middle" class="badge">DOC</text>
-      <text x="88" y="39" class="step">Build Word document</text>
-      <text x="32" y="86" class="detail">Detailed graphics and compact</text><text x="32" y="109" class="detail">AA360 List-style actions</text>
+      <text x="88" y="39" class="step">Build local outputs</text>
+      <text x="32" y="86" class="detail">Detailed DOCX or strict</text><text x="32" y="109" class="detail">thin evidence bundle</text>
     </g>
     <g transform="translate(745 425)">
       <rect width="310" height="145" rx="22" fill="#fff" stroke="#548235" stroke-width="4"/>
       <rect width="16" height="145" rx="8" fill="#548235"/>
       <circle cx="50" cy="42" r="25" fill="#548235"/><text x="50" y="47" text-anchor="middle" class="badge">OK</text>
-      <text x="88" y="39" class="step">Validate completeness</text>
-      <text x="32" y="86" class="detail">Actions, configuration, maps,</text><text x="32" y="109" class="detail">security and readability</text>
+      <text x="88" y="39" class="step">Cache and validate</text>
+      <text x="32" y="86" class="detail">Fingerprints, action coverage,</text><text x="32" y="109" class="detail">security and readability</text>
     </g>
     <g transform="translate(375 425)">
       <rect width="310" height="145" rx="22" fill="#fff" stroke="#bf9000" stroke-width="4"/>
       <rect width="16" height="145" rx="8" fill="#bf9000"/>
       <circle cx="50" cy="42" r="25" fill="#bf9000"/><text x="50" y="47" text-anchor="middle" class="badge">SEC</text>
       <text x="88" y="39" class="step">Protect sensitive data</text>
-      <text x="32" y="86" class="detail">Redact literal secrets; retain</text><text x="32" y="109" class="detail">Credential Vault references</text>
+      <text x="32" y="86" class="detail">Strict bundle redaction and</text><text x="32" y="109" class="detail">local-only source handling</text>
     </g>
     <g transform="translate(55 425)">
       <rect width="260" height="145" rx="22" fill="#fff" stroke="#70ad47" stroke-width="4"/>
@@ -103,6 +103,6 @@
   <g transform="translate(70 650)">
     <rect width="1460" height="78" rx="20" fill="#fff5f5" stroke="#c00000" stroke-width="3"/>
     <text x="28" y="31" class="lane">CONTINUOUS QUALITY AND VERSION CONTROL</text>
-    <text x="28" y="57" class="small">Calendar releases • automated tests • skill and agent synchronization • security boundary • GitHub CI</text>
+    <text x="28" y="57" class="small">ZIP64 streaming • bounded reads • normalized cache • strict evidence bundle • calendar releases • automated tests</text>
   </g>
 </svg>

@@ -20,6 +20,8 @@ Accept any of these:
 
 If the user gives only a filename, locate it in Downloads. Prefer the ZIP over an extracted folder with the same export name.
 
+Never ask the user to attach or upload a large AA360 ZIP. Process it locally by filesystem path. ZIP inputs must be streamed selectively; never extract the complete archive.
+
 ## Procedure
 
 1. Identify the export input and a workspace output path ending in `.docx`.
@@ -36,10 +38,26 @@ If the user gives only a filename, locate it in Downloads. Prefer the ZIP over a
    - task relationships
    - resource dependency count
    - total action count
+   - input mode and archive entries indexed
+   - selected bytes read and extraction avoided
+   - normalized-cache hit/miss state
    - output path
 5. If an unresolved task/subtask reference is reported in the generated component section, tell the user that the referenced bot was not bundled in the export. Recommend re-exporting the process with dependencies or adding that task bot to the same export.
 6. Save generated Word documents outside this Git repository, in a process-specific folder beside the `Sherlock` project in the local shared workspace. Leave only the requested Word document in that output folder.
 7. Link the generated Word document in the final response and summarize bot/action/dependency coverage.
+
+## Large Export Processing
+
+- Open ZIP and ZIP64 exports locally; do not upload them to chat or copy their content into the model context.
+- Read the central directory, manifest and selected task-bot JSON entries only.
+- Do not read or extract package JARs, screenshots, Recorder PNGs, workbooks, drivers or unrelated binary resources.
+- Use normalized-model caching for repeated runs. Cache fingerprints must use archive/manifest/task metadata rather than hashing the complete archive.
+- Enforce selected-entry size, encryption, entry-count, compression-ratio and bounded-read safeguards.
+- Use `--no-cache` only for troubleshooting or parser validation.
+- For remote-only analysis, generate a strict thin evidence bundle with `--evidence-bundle`, `--bundle-redaction strict` and `--bundle-only`.
+- A strict bundle must redact emails, paths, server names, IP addresses, SQL text and literal secrets, and must not contain raw task JSON or binary data.
+
+See [large-export processing](./references/large-export-processing.md) for architecture and safety details.
 
 ## Required Document Layout
 
@@ -111,4 +129,6 @@ See [Recorder formatting](./references/recorder-formatting.md) for the extractio
 - Validate that Recorder rows contain no encoded blob data, are reasonably compact, and still include their actionable control details.
 - Validate that the finished document contains no raw HTML markup.
 - Validate that process-map stages have specific titles, operational details and application context, and that normal maps contain no empty UI stages or prohibited generic labels.
+- For ZIP inputs, validate that full extraction was avoided and report the selected-byte ratio.
+- Validate strict evidence bundles for schema, size, required bot/action coverage and sensitive-value redaction.
 - Ensure at least one process-map image is embedded and no tables are present.
