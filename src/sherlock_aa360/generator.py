@@ -21,6 +21,17 @@ from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Iterator
 
+from sherlock_aa360.maps import (
+    MAX_PAGE_HEIGHT,
+    MIN_FONT_SIZE,
+    PAGE_WIDTH,
+    MapItem,
+    MapLink,
+    MapPage,
+    architecture_map_pages,
+    workflow_map_pages,
+)
+
 try:
     from docx import Document
     from docx.enum.style import WD_STYLE_TYPE
@@ -80,7 +91,8 @@ BINARY_SUFFIXES = {
     ".exe",
 }
 CALL_PATTERN = re.compile(r"(?i)(run|execute|task|subtask|bot)")
-PARSER_VERSION = "2026.10.29"
+PARSER_VERSION = "2026.11.24"
+REPORT_LEVELS = ("high-level", "detailed")
 CACHE_SCHEMA = "sherlock-aa360-cache/v1"
 EVIDENCE_SCHEMA = "sherlock-aa360-evidence/v1"
 DEFAULT_MAX_JSON_BYTES = 50 * 1024 * 1024
@@ -184,6 +196,8 @@ class ProcessStage:
     application: str
     action_count: int
     category: str
+    action_sequences: tuple[int, ...] = ()
+    context: str = ""
 
 
 def clean_text(value: Any) -> str:
@@ -237,6 +251,9 @@ def has_html_markup(value: str) -> bool:
 
 
 def sanitize(value: Any, key_hint: str = "") -> Any:
+    reference = isinstance(value, dict) and value.get("type") in {"CREDENTIAL", "VARIABLE", "SESSION"}
+    if is_sensitive_key(key_hint) and value not in (None, "", [], {}) and not reference:
+        return "[REDACTED]"
     if isinstance(value, dict):
         # AA360 Credential Vault objects contain references, not secret values.
         return {key: sanitize(item, key) for key, item in value.items()}
@@ -340,7 +357,7 @@ def recorder_criterion(criteria: dict[str, Any], name: str) -> tuple[str, bool]:
     criterion = criteria.get(name)
     if not isinstance(criterion, dict):
         return "", False
-    return typed_scalar(criterion.get("value")), bool(criterion.get("enabled"))
+    return typed_scalar(sanitize(criterion.get("value"), name)), bool(criterion.get("enabled"))
 
 
 def recorder_target(criteria: dict[str, Any]) -> str:
@@ -398,7 +415,7 @@ def recorder_action_summary(node: dict[str, Any]) -> str:
     target = recorder_target(criteria)
     action_name, action_code = recorder_action_code(attributes)
     action = readable_action_code(action_code)
-    value = typed_scalar(attributes.get("value"))
+    value = typed_scalar(sanitize(attributes.get("value")))
     quoted_target = f' "{target}"' if target else ""
     if action_name == "menuAction" and value:
         return f'Recorder: {action} "{value}" from {control_type}{quoted_target}'
@@ -414,7 +431,7 @@ def recorder_configs(node: dict[str, Any]) -> list[tuple[str, str]]:
     target = recorder_target(criteria)
     configs.append(("Control", control_type + (f' — "{target}"' if target else "")))
 
-    window = typed_scalar(wrapper.get("uiObjectWindow"))
+    window = typed_scalar(sanitize(wrapper.get("uiObjectWindow")))
     if window:
         configs.append(("Window", window))
     technology = clean_text(ui_object.get("technologyType"))
@@ -432,7 +449,7 @@ def recorder_configs(node: dict[str, Any]) -> list[tuple[str, str]]:
     for name, criterion in criteria.items():
         if not isinstance(criterion, dict):
             continue
-        value = typed_scalar(criterion.get("value"))
+        value = typed_scalar(sanitize(criterion.get("value"), name))
         if value and criterion.get("enabled"):
             enabled_selectors.append(f"{name} = {value}")
     for name in metadata_names:
@@ -500,7 +517,7 @@ def recorder_configs(node: dict[str, Any]) -> list[tuple[str, str]]:
     for key, value_object in node.items():
         if key not in CORE_NODE_KEYS:
             configs.append((humanize(key), compact_value(value_object, key)))
-    return configs
+    return [(name, str(sanitize(value, name))) for name, value in configs]
 
 
 def compact_configs(node: dict[str, Any]) -> list[tuple[str, str]]:
@@ -838,19 +855,67 @@ def iter_strings(value: Any) -> Iterator[str]:
             yield from iter_strings(item)
 
 
-def match_bot_reference(value: str, bots: list[Bot], allow_basename: bool = False) -> Bot | None:
+def match_bot_reference(
+    value: str, bots: list[Bot], allow_basename: bool = False, *, aliases: dict[str, str] | None = None
+) -> Bot | None:
     reference = normalize_reference(value)
     if not reference:
         return None
-    reference_name = reference.rsplit("/", 1)[-1]
-    matches: list[Bot] = []
-    for bot in bots:
-        target = bot.key
-        if reference == target or reference.endswith("/" + target) or target.endswith("/" + reference):
-            matches.append(bot)
-        elif allow_basename and reference_name == target.rsplit("/", 1)[-1]:
-            matches.append(bot)
-    return matches[0] if len(matches) == 1 else None
+    by_key = {bot.key: bot for bot in bots}
+    targets = {bot.key: bot.key for bot in bots}
+    if aliases:
+        targets.update(aliases)
+    if reference in targets:
+        return by_key.get(targets[reference])
+    matches = {
+        target for alias, target in targets.items()
+        if reference.endswith("/" + alias) or alias.endswith("/" + reference)
+    }
+    if len(matches) == 1:
+        return by_key[next(iter(matches))]
+    if matches or not allow_basename:
+        return None
+    basename = reference.rsplit("/", 1)[-1]
+    matches = {target for alias, target in targets.items() if basename == alias.rsplit("/", 1)[-1]}
+    return by_key[next(iter(matches))] if len(matches) == 1 else None
+
+
+def manifest_bot_aliases(bots: list[Bot], manifest: dict[str, Any]) -> dict[str, str]:
+    aliases = {}
+    for record in manifest.get("files", []) or []:
+        if not isinstance(record, dict) or record.get("contentType") != "application/vnd.aa.taskbot":
+            continue
+        references = [clean_text(record.get(name)) for name in ("newPath", "path") if record.get(name)]
+        target = next(
+            (bot for reference in references if (bot := match_bot_reference(reference, bots)) is not None),
+            None,
+        )
+        if target:
+            for reference in references:
+                aliases[normalize_reference(reference)] = target.key
+    return aliases
+
+
+def task_reference_values(action: Action) -> list[str]:
+    names = {"taskbot", "taskpath", "botpath", "taskbotfile", "taskfile", "botfile", "taskname", "botname", "filepath"}
+    task_command = re.search(r"(?i)(task|bot)", f"{action.package} {action.command}")
+    references = []
+    for name, value in action_attribute_map(action.node).items():
+        normalized_name = re.sub(r"[^a-z]", "", name.casefold())
+        if normalized_name not in names:
+            continue
+        if isinstance(value, dict) and value.get("type") == "TASKBOT":
+            # Input/output bindings can contain arbitrary bot-like text; they are not calls.
+            for field_name in ("taskbotFile", "taskFile", "botFile", "taskPath", "botPath"):
+                reference = typed_scalar(value.get(field_name))
+                if reference:
+                    references.append(reference)
+        elif normalized_name != "filepath" or task_command:
+            # A generic file path (including Application: runApp) is not evidence of a task call.
+            reference = typed_scalar(value)
+            if reference:
+                references.append(reference)
+    return list(dict.fromkeys(references))
 
 
 def build_dependencies(
@@ -859,6 +924,7 @@ def build_dependencies(
     task_edges: dict[tuple[str, str], TaskEdge] = {}
     resources: set[ResourceEdge] = set()
     record_map = manifest_file_map(manifest)
+    aliases = manifest_bot_aliases(bots, manifest)
 
     for bot in bots:
         record = record_map.get(bot.key, {})
@@ -869,24 +935,25 @@ def build_dependencies(
             ("scannedDependenciesNewPaths", "Scanned dependency"),
         ):
             for dependency in record.get(field_name, []) or []:
-                target = match_bot_reference(clean_text(dependency), bots, allow_basename=True)
-                if target and target.key != bot.key:
+                target = match_bot_reference(clean_text(dependency), bots, allow_basename=True, aliases=aliases)
+                if target:
                     task_edges[(bot.key, target.key)] = TaskEdge(bot.key, target.key, "Depends on", clean_text(dependency))
                 else:
-                    resources.add(ResourceEdge(bot.key, clean_text(dependency), kind))
+                    target_record = record_map.get(normalize_reference(dependency), {})
+                    missing_task = target_record.get("contentType") == "application/vnd.aa.taskbot"
+                    resources.add(ResourceEdge(
+                        bot.key, clean_text(dependency),
+                        "Unresolved task/subtask reference" if missing_task else kind,
+                    ))
 
     for bot in bots:
         for action in bot.actions:
-            call_like = bool(CALL_PATTERN.search(f"{action.package} {action.command}"))
-            for value in iter_strings({key: item for key, item in action.node.items() if key not in ("children", "branches")}):
-                target = match_bot_reference(value, bots, allow_basename=call_like)
-                if target and target.key != bot.key:
+            for value in task_reference_values(action):
+                target = match_bot_reference(value, bots, allow_basename=True, aliases=aliases)
+                if target:
                     task_edges[(bot.key, target.key)] = TaskEdge(bot.key, target.key, "Calls", value)
-                elif call_like:
-                    reference = normalize_reference(value)
-                    suffix = Path(reference).suffix.casefold()
-                    if "automation anywhere/bots/" in reference and suffix not in BINARY_SUFFIXES:
-                        resources.add(ResourceEdge(bot.key, clean_text(value), "Unresolved task/subtask reference"))
+                else:
+                    resources.add(ResourceEdge(bot.key, clean_text(value), "Unresolved task/subtask reference"))
 
     # Include non-task files explicitly packaged with the export, excluding AA command-package JARs.
     task_keys = {bot.key for bot in bots}
@@ -1404,41 +1471,104 @@ def bot_role(bot: Bot, model: ExportModel) -> str:
 
 
 def bot_purpose(bot: Bot, model: ExportModel) -> str:
-    name = bot.name.casefold()
-    process = business_process_name(model)
-    if "completed" in name and "email" in name:
-        return f"Prepare and send the {process} completion notification"
-    if "rerun" in name or "re run" in name:
-        return f"Reprocess outstanding {process} transactions and regenerate outputs"
-    if "first" in name and "run" in name:
-        return f"Perform initial {process} transaction, allocation and report processing"
-    if "sql" in name or "report" in name:
-        return f"Load {process} reporting data and register execution status"
-    if re.search(r"(?i)(master|main|parent|orchestrator)", bot.name):
-        return f"Orchestrate {process} input validation, routing and subprocess execution"
-    return f"Execute the {clean_business_label(bot.name)} business workflow"
+    calls = [
+        model.bot_by_key[edge.target].name
+        for edge in model.task_edges
+        if edge.source == bot.key and edge.kind == "Calls"
+    ]
+    evidence: list[str] = []
+    if calls:
+        evidence.append("Coordinate " + ", ".join(clean_business_label(name) for name in calls[:3]))
+        if len(calls) > 3:
+            evidence[-1] += f" and {len(calls) - 3} other included subtask(s)"
+    active = [action for action in bot.actions if action.enabled]
+    categories = {action_category(action) for action in active}
+    for category, operation in (
+        ("deposit-processing", "create or modify deposit records"),
+        ("allocation", "allocate amounts to member accounts"),
+        ("reporting", "generate or save application reports"),
+    ):
+        if category in categories:
+            evidence.append(operation + " in " + desktop_application_for_bot(bot))
+    tables = unique_ordered(
+        match.group(1).strip("[]")
+        for action in active if action.package == "Database"
+        for match in re.finditer(
+            r"(?i)\b(?:from|into|update)\s+([\w.\[\]]+)",
+            typed_scalar(get_attribute(action.node, "query")),
+        )
+    )
+    if tables:
+        evidence.append("query or maintain " + ", ".join(tables[:2]))
+    packages = {action.package for action in active}
+    for package, operation in (
+        ("CsvTxt", "process CSV input"),
+        ("Excel_MS", "read or update workbook data"),
+        ("Email", "handle configured email messages"),
+        ("File", "manage process files"),
+    ):
+        if package in packages:
+            evidence.append(operation)
+    if "Recorder" in packages and not categories.intersection({"deposit-processing", "allocation", "reporting"}):
+        evidence.append("interact with " + desktop_application_for_bot(bot))
+    titles = unique_ordered(
+        typed_scalar(get_attribute(action.node, "title"))
+        for action in active if action.package == "Step"
+    )
+    if titles and not evidence:
+        evidence.append("Perform " + "; ".join(titles[:2]))
+    if evidence:
+        return "; ".join(evidence[:4]).rstrip(".") + "."
+    if not bot.actions:
+        return f"No actions are included in {clean_business_label(bot.name)}."
+    return f"Run the configured actions for {clean_business_label(bot.name)}; no more specific business purpose is evidenced."
 
 
 def action_strings(action: Action) -> list[str]:
     return [clean_text(value) for value in iter_strings(action.node) if clean_text(value)]
 
 
-def desktop_application_for_bot(bot: Bot) -> str:
-    combined = " ".join(value for action in bot.actions for value in action_strings(action)).casefold()
-    application_patterns = (
-        ("asis", "ASIS"),
-        ("sap", "SAP"),
-        ("salesforce", "Salesforce"),
-        ("service now", "ServiceNow"),
-        ("servicenow", "ServiceNow"),
-        ("oracle", "Oracle"),
-        ("chrome", "Google Chrome"),
-        ("edge", "Microsoft Edge"),
+def known_desktop_applications(text: str) -> list[str]:
+    patterns = (
+        (r"\basis(?:window|application|app)?\b", "ASIS"),
+        (r"\bsap(?:logon)?\b", "SAP"),
+        (r"\bsalesforce\b", "Salesforce"),
+        (r"\bservice\s?now\b", "ServiceNow"),
+        (r"\boracle\b", "Oracle"),
+        (r"\b(?:chrome|googlechrome)\b", "Google Chrome"),
+        (r"\b(?:msedge|edge|microsoftedge)\b", "Microsoft Edge"),
     )
-    for pattern, label in application_patterns:
-        if pattern in combined:
-            return label
-    return "Desktop business application"
+    return [label for pattern, label in patterns if re.search(pattern, text, re.IGNORECASE)]
+
+
+def desktop_application_for_bot(bot: Bot) -> str:
+    desktop = [
+        action for action in bot.actions
+        if action.package in {"Recorder", "Application", "Window", "Keystrokes", "Screen"}
+    ]
+    applications = unique_ordered(
+        app for action in desktop for app in known_desktop_applications(" ".join(action_strings(action)))
+    )
+    return "; ".join(applications) if applications else "Desktop business application"
+
+
+def desktop_application_for_action(action: Action, bot: Bot) -> str:
+    applications = known_desktop_applications(" ".join(action_strings(action)))
+    if applications:
+        return "; ".join(applications)
+    window = ""
+    if action.package == "Recorder":
+        _, wrapper, _, _ = recorder_parts(action.node)
+        window = typed_scalar(wrapper.get("uiObjectWindow"))
+    if window:
+        for candidate in reversed(bot.actions[:action.sequence - 1]):
+            returned = typed_scalar(candidate.node.get("returnTo"))
+            if returned and returned.strip("$") in window:
+                applications = known_desktop_applications(" ".join(action_strings(candidate)))
+                if applications:
+                    return "; ".join(applications)
+    inferred = desktop_application_for_bot(bot)
+    return inferred if ";" not in inferred else "Desktop application (window not resolved)"
 
 
 def recorder_semantic_category(action: Action) -> str:
@@ -1449,11 +1579,11 @@ def recorder_semantic_category(action: Action) -> str:
     value = typed_scalar(attributes.get("value")).casefold()
     target = recorder_target(criteria).casefold()
     combined = f"{value} {target} {action_code.casefold()}"
-    if any(term in combined for term in ("detailed allocation", "file name", ".pdf", "print", "view")):
+    if any(term in combined for term in ("detailed allocation", ".pdf", "print report", "save report")):
         return "reporting"
-    if any(term in combined for term in ("member allocation", "totalamount", "lbltrnvalue")):
+    if "member allocation" in combined:
         return "allocation"
-    if any(term in combined for term in ("transaction", "deposit", "add", "modify")):
+    if re.search(r"\bdeposits?\b", combined):
         return "deposit-processing"
     return "desktop-continuation"
 
@@ -1482,9 +1612,9 @@ def action_category(action: Action) -> str:
 def action_application(action: Action, bot: Bot) -> str:
     category = action_category(action)
     if category in {"deposit-processing", "allocation", "reporting", "desktop-continuation"}:
-        return desktop_application_for_bot(bot)
+        return desktop_application_for_action(action, bot)
     if category == "database":
-        server = typed_scalar(get_attribute(action.node, "server"))
+        server = typed_scalar(sanitize(get_attribute(action.node, "server")))
         return f"SQL Server ({server})" if server else "SQL database"
     if category == "email":
         return "Email / Outlook"
@@ -1498,22 +1628,17 @@ def action_application(action: Action, bot: Bot) -> str:
 def called_bot_for_action(action: Action, bot: Bot, model: ExportModel) -> Bot | None:
     if action_category(action) != "subtask":
         return None
-    values = action_strings(action)
+    values = task_reference_values(action)
+    aliases = manifest_bot_aliases(model.bots, model.manifest)
     for edge in model.task_edges:
         if edge.source != bot.key:
             continue
         target = model.bot_by_key[edge.target]
         for value in values:
-            reference = normalize_reference(value)
-            if (
-                reference == target.key
-                or reference.endswith("/" + target.key)
-                or target.key.endswith("/" + reference)
-                or reference.rsplit("/", 1)[-1] == target.key.rsplit("/", 1)[-1]
-            ):
+            resolved = match_bot_reference(value, model.bots, allow_basename=True, aliases=aliases)
+            if resolved and resolved.key == target.key:
                 return target
-    outgoing = [model.bot_by_key[edge.target] for edge in model.task_edges if edge.source == bot.key]
-    return outgoing[0] if len(outgoing) == 1 else None
+    return None
 
 
 def unique_ordered(values: Iterable[str]) -> list[str]:
@@ -1526,7 +1651,7 @@ def unique_ordered(values: Iterable[str]) -> list[str]:
 
 
 def truncate_map_text(value: str, maximum: int = 190) -> str:
-    text = re.sub(r"\s+", " ", clean_text(value)).strip()
+    text = re.sub(r"\s+", " ", str(sanitize(value))).strip()
     return text if len(text) <= maximum else text[: maximum - 1].rstrip() + "…"
 
 
@@ -1551,9 +1676,10 @@ def summarize_process_segment(
         targets = unique_ordered(
             target.name for action in actions if (target := called_bot_for_action(action, bot, model)) is not None
         )
-        target_name = targets[0] if targets else "dependent task bot"
+        reference = next((value for action in actions for value in task_reference_values(action)), "")
+        target_name = targets[0] if targets else (display_path(reference) or "unresolved task reference")
         target_bot = next((candidate for candidate in model.bots if candidate.name == target_name), None)
-        detail = bot_purpose(target_bot, model) if target_bot else "Execute the dependent automation component"
+        detail = bot_purpose(target_bot, model) if target_bot else "Referenced bot is not resolved in this export; its actions are not inferred."
         return ProcessStage(
             f"Run subtask: {clean_business_label(target_name)}",
             detail,
@@ -1577,7 +1703,7 @@ def summarize_process_segment(
             if explicit:
                 title = explicit[0]
             elif "Application" in packages:
-                title = f"Launch and connect to {application}"
+                title = f"Run the configured {application} command"
             elif "Screen" in packages or "Wait" in packages:
                 title = f"Synchronize with the {application} screen state"
             elif "Window" in packages:
@@ -1610,14 +1736,15 @@ def summarize_process_segment(
             title = "Allocate deposit amounts to member accounts"
         elif category == "reporting" or any("detailed allocation" in value.casefold() for value in menus):
             title = "Generate and save detailed allocation reports"
-        elif any(value.casefold() == "add" for value in menus):
+        elif category == "deposit-processing" and any(value.casefold() == "add" for value in menus):
             title = f"Create the {process} deposit batch"
-        elif any(value.casefold() == "modify" for value in menus):
+        elif category == "deposit-processing" and any(value.casefold() == "modify" for value in menus):
             title = f"Open and modify {process} deposit records"
         elif menus:
             title = "Navigate " + " → ".join(menus[:4])
         else:
-            title = f"Perform {process} processing in {application}"
+            interactions = unique_ordered(recorder_action_summary(action.node).removeprefix("Recorder: ") for action in recorder_actions)
+            title = interactions[0] if interactions else f"Interact with {application}"
         detail_parts = []
         if menus:
             detail_parts.append("Menu path: " + " → ".join(menus[:5]))
@@ -1684,7 +1811,7 @@ def summarize_process_segment(
         )
         if subjects:
             title = f'Send notification: "{subjects[0]}"'
-            detail = "Notify configured business recipients and attach available process outputs"
+            detail = "Use the configured email subject and recipient settings"
         elif any("completed" in value.casefold() for value in source_strings):
             title = f"Prepare and send {process} completion email"
             detail = "Build recipients, subject, message body and output attachments"
@@ -1699,7 +1826,7 @@ def summarize_process_segment(
             for action in actions
             if typed_scalar(get_attribute(action.node, "filePath"))
         )
-        title = f"Open and process the {process} workbook"
+        title = f"Process the {process} workbook"
         detail = f"Workbook: {PurePosixPath(paths[0].replace('\\', '/')).name}" if paths else "Read and transform workbook data"
         return ProcessStage(title, detail, application, len(actions), category)
 
@@ -1713,9 +1840,9 @@ def summarize_process_segment(
         commands = " ".join(action.command.casefold() for action in actions)
         joined_paths = " ".join(paths).casefold()
         if "csv" in joined_paths or any(action.package == "CsvTxt" for action in actions):
-            title = f"Locate and read the daily {process} CSV input"
+            title = f"Process {process} CSV files"
         elif ".pdf" in joined_paths:
-            title = "Prepare deposit slip PDF output files"
+            title = f"Process {process} PDF files"
         elif "delete" in commands or "rename" in commands:
             title = "Rename or remove the processed input file"
         elif any(action.package == "LogToFile" for action in actions):
@@ -1725,9 +1852,31 @@ def summarize_process_segment(
         detail = f"Location: {truncate_map_text(paths[0], 130)}" if paths else "Use configured shared-drive locations"
         return ProcessStage(title, detail, application, len(actions), category)
 
-    title = explicit[0] if explicit else "Prepare dates, variables and business rules"
+    controls = [action for action in actions if action.package in {"If", "Loop", "ErrorHandler"}]
+    result_names = unique_ordered(
+        typed_scalar(action.node.get("returnTo")).strip("$") for action in actions
+        if typed_scalar(action.node.get("returnTo"))
+    )
+    if explicit:
+        title = explicit[0]
+    elif result_names:
+        title = "Set " + ", ".join(humanize(name) for name in result_names[:2])
+    elif controls:
+        control = controls[0]
+        condition = get_attribute(control.node, "condition")
+        condition_name = next(
+            (value for value in iter_strings(condition) if value not in {"CONDITIONAL", "STRING", "BOOLEAN"}),
+            "",
+        )
+        title = "Evaluate " + humanize(condition_name) if condition_name else action_title(control)
+        if control.command.casefold() == "else":
+            title = "Use the configured Else alternative"
+    else:
+        title = f"Prepare {process} runtime values"
     packages = unique_ordered(action.package for action in actions if action.package not in {"ErrorHandler", "If", "Loop"})
-    detail = "Configure " + ", ".join(packages[:5]) if packages else "Evaluate workflow conditions and runtime values"
+    detail = "Apply configured " + ", ".join(packages[:5]) + " operations" if packages else "Evaluate configured control flow"
+    if result_names:
+        detail = "Assign configured results to " + ", ".join(result_names[:4])
     return ProcessStage(title, detail, application, len(actions), category)
 
 
@@ -1743,81 +1892,118 @@ def is_exception_branch_action(action: Action, prefixes: list[str]) -> bool:
     return any(action.hierarchy == prefix or action.hierarchy.startswith(prefix + ".") for prefix in prefixes)
 
 
-def build_detailed_process_stages(bot: Bot, model: ExportModel) -> list[ProcessStage]:
-    segments: list[tuple[str, list[Action]]] = []
-    pending: list[Action] = []
-    current_category: str | None = None
-    current_actions: list[Action] = []
-    desktop_categories = {"deposit-processing", "allocation", "reporting", "desktop-continuation"}
-
-    catch_prefixes = exception_branch_prefixes(bot)
-    main_actions = [action for action in bot.actions if not is_exception_branch_action(action, catch_prefixes)]
-    for action in main_actions:
-        category = action_category(action)
-        if category in {"logic", "support"}:
-            if current_actions:
-                current_actions.append(action)
-            else:
-                pending.append(action)
+def process_action_context(action: Action, bot: Bot) -> str:
+    labels = []
+    for parent in bot.actions:
+        if not (action.hierarchy == parent.hierarchy or action.hierarchy.startswith(parent.hierarchy + ".")):
             continue
-        if category == "desktop-continuation" and current_category in desktop_categories:
-            category = current_category
-        if current_category == category:
-            current_actions.append(action)
-            continue
-        if current_actions and current_category:
-            segments.append((current_category, current_actions))
-        current_category = category
-        current_actions = pending + [action]
-        pending = []
-    if current_actions and current_category:
-        current_actions.extend(pending)
-        segments.append((current_category, current_actions))
-    elif pending:
-        segments.append(("logic", pending))
+        if parent.package == "If":
+            branch = "Else" if parent.command.casefold() == "else" else "If"
+            labels.append(f"{branch} action {parent.sequence}")
+        elif parent.package == "Loop" and parent.command.casefold() == "loop.commands.start":
+            labels.append(f"Loop action {parent.sequence}")
+        elif parent.package == "ErrorHandler" and parent.command.casefold() in {"catch", "finally"}:
+            labels.append(f"{parent.command.title()} action {parent.sequence}")
+        if not parent.enabled and "Disabled (not executed)" not in labels:
+            labels.append("Disabled (not executed)")
+    return "; ".join(labels)
 
-    while len(segments) > 16:
-        candidates = [
-            (len(actions), index)
-            for index, (category, actions) in enumerate(segments)
-            if category not in {"subtask", "email"}
-        ]
-        if not candidates:
-            break
-        _, index = min(candidates)
-        if index == 0:
-            target_index = 1
-        elif index == len(segments) - 1:
-            target_index = index - 1
-        else:
-            left = len(segments[index - 1][1])
-            right = len(segments[index + 1][1])
-            target_index = index - 1 if left <= right else index + 1
-        first_index, second_index = sorted((index, target_index))
-        first_category, first_actions = segments[first_index]
-        second_category, second_actions = segments[second_index]
-        merged_category = first_category if len(first_actions) >= len(second_actions) else second_category
-        segments[first_index] = (merged_category, first_actions + second_actions)
-        del segments[second_index]
 
-    stages = [summarize_process_segment(category, actions, bot, model) for category, actions in segments]
-    duplicate_counts = Counter(stage.title for stage in stages)
-    duplicate_indexes: dict[str, int] = defaultdict(int)
-    for stage in stages:
-        if duplicate_counts[stage.title] > 1:
-            duplicate_indexes[stage.title] += 1
-            stage.detail = truncate_map_text(
-                stage.detail + f" • Conditional path {duplicate_indexes[stage.title]} of {duplicate_counts[stage.title]}"
-            )
-    return stages or [
-        ProcessStage(
-            f"Execute {clean_business_label(bot.name)}",
-            "Run the configured AA360 automation actions",
-            "Automation Anywhere 360",
-            len(bot.actions),
-            "logic",
-        )
+def process_segment_key(action: Action, bot: Bot) -> tuple[str, str]:
+    category = action_category(action)
+    if category == "subtask":
+        return category, str(action.sequence)
+    if category == "database":
+        query = typed_scalar(get_attribute(action.node, "query"))
+        match = re.search(r"(?i)\b(select|insert|update|delete)\b", query)
+        tables = re.findall(r"(?i)\b(?:from|into|update)\s+([\w.\[\]]+)", query)
+        return category, (match.group(1).casefold() + ":" + "|".join(tables).casefold()) if match else action.command
+    if category == "file-processing":
+        paths = " ".join(
+            typed_scalar(get_attribute(action.node, name)) for name in ("filePath", "folderPath", "path")
+        ).casefold()
+        extension = next((suffix for suffix in (".csv", ".pdf", ".xlsx", ".txt") if suffix in paths), "")
+        return category, extension
+    return category, action_application(action, bot)
+
+
+def build_detailed_process_stages(
+    bot: Bot, model: ExportModel, *, exception: bool = False
+) -> list[ProcessStage]:
+    """Partition included evidence in source order, never merging to fit a canvas."""
+    prefixes = exception_branch_prefixes(bot)
+    selected = [
+        action for action in bot.actions
+        if is_exception_branch_action(action, prefixes) == exception
     ]
+    segments: list[tuple[str, list[Action]]] = []
+    current: list[Action] = []
+    current_category = "logic"
+    current_key = ("logic", "")
+    current_branch = ""
+    current_disabled = False
+    desktop_categories = {"deposit-processing", "allocation", "reporting", "desktop-continuation"}
+    for action in selected:
+        category = action_category(action)
+        context = process_action_context(action, bot)
+        disabled = "Disabled (not executed)" in context
+        branch = "; ".join(clause for clause in context.split("; ") if clause.startswith(("If ", "Else ")))
+        key = process_segment_key(action, bot)
+        explicit_boundary = action.package == "Step" or "stage" in json.dumps(action.node.get("returnTo", {})).casefold()
+        if category == "desktop-continuation" and current_category in desktop_categories and key[1] == current_key[1]:
+            category = current_category
+            key = current_key
+        substantive = category not in {"logic", "support"}
+        boundary = (
+            disabled != current_disabled
+            or explicit_boundary
+            or (substantive and key != current_key and current_category not in {"logic", "support"})
+            or (substantive and branch != current_branch and current_category not in {"logic", "support"})
+            or category == "subtask"
+            or current_category == "subtask"
+        )
+        if current and boundary:
+            segments.append((current_category, current))
+            current, current_category = [], "logic"
+        if substantive:
+            current_category = category
+            current_key = key
+            current_branch = branch
+        current_disabled = disabled
+        current.append(action)
+    if current:
+        segments.append((current_category, current))
+
+    stages = []
+    for category, actions in segments:
+        stage = summarize_process_segment(category, actions, bot, model)
+        stage.title = str(sanitize(stage.title))
+        stage.detail = str(sanitize(stage.detail))
+        stage.application = str(sanitize(stage.application))
+        titles = unique_ordered(
+            typed_scalar(get_attribute(action.node, "title"))
+            for action in actions if action.package == "Step"
+        )
+        if titles and category != "subtask":
+            stage.title = str(sanitize(titles[0]))
+        stage.action_sequences = tuple(action.sequence for action in actions)
+        contexts = unique_ordered(process_action_context(action, bot) for action in actions)
+        if len(contexts) == 1:
+            stage.context = contexts[0]
+        else:
+            clauses = unique_ordered(clause for context in contexts for clause in context.split("; ") if clause)
+            branches = [clause for clause in clauses if clause.startswith(("If ", "Else "))]
+            loops = [clause for clause in clauses if clause.startswith("Loop ")]
+            labels = []
+            if branches:
+                labels.append("Contains If/Else logic; see source rows")
+            if loops:
+                labels.append("Contains Loop logic; see source rows")
+            if any("Disabled" in context for context in contexts):
+                labels.append("Disabled (not executed)")
+            stage.context = "; ".join(labels)
+        stages.append(stage)
+    return stages
 
 
 def application_style(application: str) -> tuple[str, str, str]:
@@ -2263,11 +2449,98 @@ def write_evidence_bundle(model: ExportModel, output: Path, redaction: str = "st
     output.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def write_document(model: ExportModel, output: Path) -> None:
+def bot_identifiers(model: ExportModel) -> dict[str, str]:
+    ordered = list(dict.fromkeys([*model.entries, *(bot.key for bot in model.bots)]))
+    return {key: f"B{index:02d}" for index, key in enumerate(ordered, 1)}
+
+
+def bot_workflow_pages(bot: Bot, model: ExportModel) -> list[MapPage]:
+    identifier = bot_identifiers(model)[bot.key]
+
+    def items(exception: bool) -> list[MapItem]:
+        result = []
+        for index, stage in enumerate(build_detailed_process_stages(bot, model, exception=exception), 1):
+            sequences = stage.action_sequences
+            span = str(sequences[0]) if len(sequences) == 1 else f"{sequences[0]}-{sequences[-1]}"
+            coverage = f"{stage.action_count} action(s); source rows {span}"
+            if stage.context:
+                coverage += "; " + stage.context
+            result.append(MapItem(
+                f"{identifier}:{'catch' if exception else 'stage'}:{index}",
+                stage.title, stage.detail, stage.application, coverage,
+            ))
+        return result
+
+    return workflow_map_pages(
+        f"{identifier} | {str(sanitize(bot.name))}",
+        str(sanitize(
+            f"{business_process_name(model)} | {bot_role(bot, model)}\n"
+            f"{bot_purpose(bot, model)}\n"
+            "Source order only; If/Else and Loop contexts are not unconditional runtime flow."
+        )),
+        items(False),
+        exception_items=items(True),
+    )
+
+
+def orchestration_pages(model: ExportModel) -> list[MapPage]:
+    identifiers = bot_identifiers(model)
+    incoming = Counter(edge.target for edge in model.task_edges)
+    items = []
+    for key, identifier in identifiers.items():
+        bot = model.bot_by_key[key]
+        kind = "entry" if key in model.entries else ("shared" if incoming[key] > 1 else "subtask")
+        applications = unique_ordered(action_application(action, bot) for action in bot.actions)
+        items.append(MapItem(
+            identifier,
+            str(sanitize(bot.name)),
+            str(sanitize(bot_purpose(bot, model))),
+            str(sanitize("; ".join(applications) or "Automation Anywhere 360")),
+            f"{len(bot.actions)} source action(s)",
+            kind,
+        ))
+    links = [
+        MapLink(identifiers[edge.source], identifiers[edge.target], edge.kind)
+        for edge in model.task_edges
+    ]
+    return architecture_map_pages(
+        str(sanitize(business_process_name(model))) + " | Bot architecture", items, links,
+    )
+
+
+def add_map_pages(document: Any, pages: list[MapPage], scope: str) -> None:
+    for index, page in enumerate(pages, 1):
+        if page.width != PAGE_WIDTH or page.height > MAX_PAGE_HEIGHT or page.minimum_font_size < MIN_FONT_SIZE:
+            raise ValueError(f"Process map {scope} is outside readable page bounds.")
+        heading = document.add_heading(f"Process map | {index} of {len(pages)}", level=2)
+        heading.paragraph_format.page_break_before = True
+        paragraph = document.add_paragraph()
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        paragraph.paragraph_format.space_after = Pt(0)
+        shape = paragraph.add_run().add_picture(page.image, width=Inches(7))
+        shape._inline.docPr.set("title", page.caption)
+        shape._inline.docPr.set("descr", json.dumps({
+            "schema": "sherlock-map/v1",
+            "scope": scope,
+            "items": page.item_keys,
+            "links": page.link_indexes,
+            "min_font": page.minimum_font_size,
+        }))
+
+
+def require_report_level(report_level: str) -> None:
+    if report_level not in REPORT_LEVELS:
+        raise ValueError(f"Unknown report level {report_level!r}; choose high-level or detailed.")
+
+
+def write_document(model: ExportModel, output: Path, report_level: str = "detailed") -> None:
+    require_report_level(report_level)
+    detailed = report_level == "detailed"
     document = Document()
-    document.core_properties.title = "AA360 Process Map and Action Documentation"
+    document.core_properties.title = f"AA360 {'Detailed' if detailed else 'High-level'} Process Documentation"
     document.core_properties.subject = "Multi-bot Automation Anywhere 360 process documentation"
     document.core_properties.author = "Generated from AA360 export"
+    document.core_properties.keywords = f"sherlock;report-level={report_level};version={PARSER_VERSION}"
 
     section = document.sections[0]
     section.page_width, section.page_height = Mm(210), Mm(297)
@@ -2300,80 +2573,101 @@ def write_document(model: ExportModel, output: Path) -> None:
 
     title = document.add_paragraph(style="Title")
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    process_name = model.bots[0].name if len(model.bots) == 1 else model.source.stem
+    process_name = str(sanitize(business_process_name(model)))
     title.add_run(process_name)
     subtitle = document.add_paragraph()
     subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = subtitle.add_run("Automation Anywhere 360 — Process Map and Action Steps")
+    run = subtitle.add_run(f"Automation Anywhere 360 | {'Detailed' if detailed else 'High-level'} report")
     run.bold = True
     run.font.size = Pt(13)
     run.font.color.rgb = RGBColor.from_string("2F5597")
 
-    document.add_heading("1. End-to-End Process Map", level=1)
-    if len(model.bots) == 1:
-        map_stream = detailed_process_map_image(model.bots[0], model)
-    else:
-        map_stream = detailed_task_graph_image(model)
-    image_paragraph = document.add_paragraph()
-    image_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    image_paragraph.add_run().add_picture(map_stream, width=Inches(7.0))
-    caption = document.add_paragraph(
-        "Entry bots are shown in green. Subtasks and dependent task bots are shown in blue. Detailed actions and per-bot process maps follow."
-        if len(model.bots) > 1
-        else "The main path shows the normal execution sequence; the exception path summarizes Catch handling."
+    document.add_heading("1. Process Overview", level=1)
+    entries = [model.bot_by_key[key] for key in model.entries]
+    for bot in entries:
+        document.add_paragraph(str(sanitize(bot_purpose(bot, model))))
+    document.add_paragraph(
+        "Descriptions are inferred from the included actions and relationships, not an external business specification."
     )
-    caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    caption.runs[0].italic = True
-    caption.runs[0].font.size = Pt(8)
-
-    document.add_heading("2. Process Components and Dependencies", level=1)
-    bot_by_key = model.bot_by_key
-    entry_set = set(model.entries)
-    for bot in model.bots:
+    document.add_heading("2. Bots and Subtasks", level=1)
+    identifiers = bot_identifiers(model)
+    for key, identifier in identifiers.items():
+        bot = model.bot_by_key[key]
         paragraph = document.add_paragraph(style="List Bullet")
-        paragraph.add_run(bot.name).bold = True
-        role = "Entry bot" if bot.key in entry_set else "Subtask / dependent bot"
-        paragraph.add_run(f" — {role}; {len(bot.actions)} actions")
+        paragraph.add_run(f"{identifier} | {str(sanitize(bot.name))}").bold = True
+        paragraph.add_run(f" | {bot_role(bot, model)}. {str(sanitize(bot_purpose(bot, model)))}")
         outgoing = [edge for edge in model.task_edges if edge.source == bot.key]
         if outgoing:
-            relationships = "; ".join(f"{edge.kind}: {bot_by_key[edge.target].name}" for edge in outgoing)
-            paragraph.add_run(f"; {relationships}")
-        resources = [resource for resource in model.resources if resource.source == bot.key]
-        if resources:
-            resource_names = "; ".join(
-                f"{display_path(resource.target)} ({resource.kind})" for resource in resources
+            relationships = "; ".join(
+                f"{edge.kind}: {identifiers[edge.target]} ({str(sanitize(model.bot_by_key[edge.target].name))})"
+                for edge in outgoing
             )
-            paragraph.add_run(f"; resources: {resource_names}")
-    global_resources = [resource for resource in model.resources if not resource.source]
-    if global_resources:
-        paragraph = document.add_paragraph(style="List Bullet")
-        paragraph.add_run("Other included export files").bold = True
-        paragraph.add_run(": " + "; ".join(summarize_resources(global_resources)))
+            paragraph.add_run(f" | {relationships}")
+        for resource in model.resources:
+            if resource.source == bot.key and resource.kind == "Unresolved task/subtask reference":
+                document.add_paragraph(
+                    f"Unresolved task/subtask reference: {str(sanitize(display_path(resource.target)))}. "
+                    "This bot was not resolved in the export; no actions have been invented.",
+                    style="List Bullet",
+                )
     if not model.task_edges and len(model.bots) > 1:
         document.add_paragraph(
-            "No cross-bot invocation was detectable in the exported JSON or manifest. All task bots are still documented as exported components."
+            "No included cross-bot relationship was detected. These bots are included components, not an inferred execution chain."
         )
+    document.add_paragraph(
+        "Entry means no incoming included relationship (or a cycle fallback), not proof of scheduling. "
+        "Calls means an action reference; Depends on means a manifest dependency, not execution order."
+    )
 
+    document.add_heading("3. End-to-End Process Map", level=1)
+    document.add_paragraph(
+        "The architecture map uses bounded caller/subtask sheets. Repeated bot IDs are references to the same component, "
+        "not duplicate bots. Each included relationship is shown once."
+        if len(model.bots) > 1 else
+        "Stages follow source order. If/Else and Loop evidence identifies conditional or repeated work; "
+        "arrows do not imply that every branch executes. Catch evidence is separate."
+    )
+    add_map_pages(
+        document,
+        orchestration_pages(model) if len(model.bots) > 1 else bot_workflow_pages(model.bots[0], model),
+        "architecture" if len(model.bots) > 1 else f"workflow:{model.bots[0].key}",
+    )
+    if not detailed:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        document.save(output)
+        return
+
+    document.add_heading("4. Resource Dependencies", level=1).paragraph_format.page_break_before = True
+    for bot in model.bots:
+        resources = [
+            resource for resource in model.resources
+            if resource.source == bot.key and resource.kind != "Unresolved task/subtask reference"
+        ]
+        if resources:
+            document.add_paragraph(str(sanitize(bot.name)), style="Heading 2")
+            for name in summarize_resources(resources):
+                document.add_paragraph(str(sanitize(name)), style="List Bullet")
+    global_resources = [resource for resource in model.resources if not resource.source]
+    for name in summarize_resources(global_resources):
+        document.add_paragraph(str(sanitize(name)), style="List Bullet")
+    if not model.resources:
+        document.add_paragraph("No non-task resource dependencies were identified.")
     total_actions = sum(len(bot.actions) for bot in model.bots)
     document.add_paragraph(
         f"Coverage: {len(model.bots)} task bot(s), {total_actions} action(s), "
         f"{len(model.task_edges)} task relationship(s), and {len(model.resources)} resource dependency record(s)."
     )
-
-    document.add_page_break()
-    document.add_heading("3. Action Steps", level=1)
+    document.add_heading("5. Action Steps", level=1)
     document.add_paragraph(
-        "Actions are listed in serialized execution-tree order. Indentation represents child actions, loops, decisions, Catch branches, and Else branches. Every configured attribute and result mapping is included."
+        "Actions are listed in serialized execution-tree order. Indentation represents child actions, loops, decisions, "
+        "Catch branches, and Else branches. Every configured attribute and result mapping is included."
     )
-
     for bot_index, bot in enumerate(model.bots, start=1):
-        document.add_heading(f"3.{bot_index} {bot.name}", level=2)
-        document.add_paragraph(f"Repository path: {display_path(bot.repo_path)}")
+        document.add_heading(f"5.{bot_index} {str(sanitize(bot.name))}", level=2)
+        document.add_paragraph(f"Repository path: {str(sanitize(display_path(bot.repo_path)))}")
         if len(model.bots) > 1:
-            bot_map = detailed_process_map_image(bot, model)
-            map_paragraph = document.add_paragraph()
-            map_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            map_paragraph.add_run().add_picture(bot_map, width=Inches(6.8))
+            add_map_pages(document, bot_workflow_pages(bot, model), f"workflow:{bot.key}")
+        document.add_heading(f"Action configuration | {str(sanitize(bot.name))}", level=3)
         for action in bot.actions:
             paragraph = document.add_paragraph(style="AA360 Action")
             paragraph.paragraph_format.left_indent = Inches(0.05 + min(action.depth, 6) * 0.22)
@@ -2388,7 +2682,7 @@ def write_document(model: ExportModel, output: Path) -> None:
                 branch = paragraph.add_run("↳ ")
                 branch.bold = True
                 branch.font.color.rgb = RGBColor.from_string(border)
-            title_run = paragraph.add_run(action_title(action))
+            title_run = paragraph.add_run(str(sanitize(action_title(action))))
             title_run.bold = True
             title_run.font.size = Pt(8.5)
             title_run.font.color.rgb = RGBColor.from_string("C00000" if not action.enabled else "1F1F1F")
@@ -2406,13 +2700,13 @@ def write_document(model: ExportModel, output: Path) -> None:
         if bot_index < len(model.bots):
             document.add_page_break()
 
-    document.add_heading("4. Documentation Notes", level=1)
+    document.add_heading("6. Documentation Notes", level=1)
     digest = hashlib.sha256()
     for bot in model.bots:
         digest.update(bot.definition_bytes())
     notes = [
         "Package and variable inventories are intentionally omitted because usage is shown directly in the action rows.",
-        "Process maps preserve the discovered business sequence and identify the responsible application, specific operation, purpose, action coverage, bot role, and conditional paths.",
+        "Process maps retain included source order, application context, action coverage and evidenced branch/loop contexts. Repeated operations alone do not prove a conditional path.",
         "Credential Vault references are retained as metadata; literal secret-like values are redacted.",
         "Recorder actions show readable control, selector, action, input, timing, and screen-region details; encoded UI-object blobs and screenshot metadata are intentionally omitted.",
         "HTML-formatted messages are converted to readable plain text while preserving their content.",
@@ -2420,6 +2714,7 @@ def write_document(model: ExportModel, output: Path) -> None:
         "Files that are not task bots are retained as resource dependencies rather than expanded as action flows.",
         f"Combined task-definition SHA-256: {digest.hexdigest()}",
         f"Generated: {model.generated_at.strftime('%Y-%m-%d %H:%M:%S %Z')}",
+        f"Sherlock version: {PARSER_VERSION}. Report level: {report_level}.",
     ]
     if model.input_mode == "zip-stream":
         notes.insert(
@@ -2433,11 +2728,12 @@ def write_document(model: ExportModel, output: Path) -> None:
     document.save(output)
 
 
-def validate_document(model: ExportModel, output: Path) -> list[str]:
+def validate_document(model: ExportModel, output: Path, report_level: str = "detailed") -> list[str]:
+    require_report_level(report_level)
     errors: list[str] = []
     document = Document(output)
     rows = [paragraph for paragraph in document.paragraphs if paragraph.style.name == "AA360 Action"]
-    expected_actions = [action for bot in model.bots for action in bot.actions]
+    expected_actions = [action for bot in model.bots for action in bot.actions] if report_level == "detailed" else []
     if len(rows) != len(expected_actions):
         errors.append(f"Document contains {len(rows)} action rows; expected {len(expected_actions)}.")
     for action, row in zip(expected_actions, rows):
@@ -2450,18 +2746,74 @@ def validate_document(model: ExportModel, output: Path) -> list[str]:
                 errors.append(f"Recorder action {action.sequence} contains encoded UI-object data.")
             if len(row.text) > 2_500:
                 errors.append(f"Recorder action {action.sequence} is not sufficiently compact ({len(row.text)} characters).")
-    image_count = sum(1 for relation in document.part.rels.values() if "image" in relation.reltype)
+    image_count = len(document.inline_shapes)
     if image_count < 1:
         errors.append("No process-map image is embedded.")
     if document.tables:
         errors.append(f"Unexpected detailed tables found: {len(document.tables)}")
     text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    if f"report-level={report_level}" not in document.core_properties.keywords:
+        errors.append("Document report-level metadata does not match the requested mode.")
+    if report_level == "high-level":
+        for heading in ("Resource Dependencies", "Action Steps", "Documentation Notes"):
+            if any(heading in paragraph.text for paragraph in document.paragraphs if paragraph.style.name.startswith("Heading")):
+                errors.append(f"High-level report unexpectedly includes {heading}.")
+    scopes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for shape in document.inline_shapes:
+        description = shape._inline.docPr.get("descr", "")
+        try:
+            metadata = json.loads(description)
+        except (json.JSONDecodeError, TypeError):
+            errors.append("Process map is missing layout/coverage metadata.")
+            continue
+        if not isinstance(metadata, dict) or metadata.get("schema") != "sherlock-map/v1":
+            errors.append("Process map has invalid layout/coverage metadata.")
+            continue
+        scope = metadata.get("scope")
+        if not isinstance(scope, str):
+            errors.append("Process map has no scope.")
+            continue
+        scopes[scope].append(metadata)
+        minimum_font = metadata.get("min_font")
+        if not isinstance(minimum_font, (int, float)) or minimum_font < MIN_FONT_SIZE:
+            errors.append("Process map text is below the minimum readable font size.")
+        if shape.width != Inches(7) or shape.height > Inches(7 * MAX_PAGE_HEIGHT / PAGE_WIDTH) + 10:
+            errors.append("Process map is shrunk or exceeds the Word-page bounds.")
+        image_id = shape._inline.graphic.graphicData.pic.blipFill.blip.embed
+        image_part = document.part.related_parts[image_id]
+        with Image.open(BytesIO(image_part.blob)) as image:
+            if image.width != PAGE_WIDTH or image.height > MAX_PAGE_HEIGHT:
+                errors.append("Embedded map exceeds the fixed pixel bounds.")
+            if isinstance(minimum_font, (int, float)):
+                effective_points = minimum_font * 72 * (shape.width / Inches(1)) / image.width
+                if effective_points < 8.7:
+                    errors.append("Embedded map font is below 8.7 pt after Word scaling.")
+    if len(model.bots) > 1:
+        pages = scopes.get("architecture", [])
+        if {item for page in pages for item in page.get("items", [])} != set(bot_identifiers(model).values()):
+            errors.append("Architecture maps do not cover every included bot.")
+        if Counter(link for page in pages for link in page.get("links", [])) != Counter(range(len(model.task_edges))):
+            errors.append("Architecture maps do not cover each task relationship exactly once.")
     if re.search(r"(?is)<(?:html|body|div|p|table|tr|td|th|br|span|strong)\b", text):
         errors.append("Document contains raw HTML markup.")
     for bot in model.bots:
-        if bot.name not in text:
+        if str(sanitize(bot.name)) not in text:
             errors.append(f"Missing bot section: {bot.name}")
-        stages = build_detailed_process_stages(bot, model)
+        normal_stages = build_detailed_process_stages(bot, model)
+        catch_stages = build_detailed_process_stages(bot, model, exception=True)
+        stages = normal_stages + catch_stages
+        if Counter(sequence for stage in stages for sequence in stage.action_sequences) != Counter(action.sequence for action in bot.actions):
+            errors.append(f"Process stages do not cover each source action exactly once for {bot.name}.")
+        if report_level == "detailed" or len(model.bots) == 1:
+            pages = scopes.get(f"workflow:{bot.key}", [])
+            identifier = bot_identifiers(model)[bot.key]
+            expected_items = [
+                f"{identifier}:{kind}:{index}"
+                for kind, selected in (("stage", normal_stages), ("catch", catch_stages))
+                for index in range(1, len(selected) + 1)
+            ]
+            if not pages or Counter(item for page in pages for item in page.get("items", [])) != Counter(expected_items):
+                errors.append(f"Workflow maps do not cover every stage exactly once for {bot.name}.")
         generic_titles = {
             "Execute business rules",
             "Initialise runtime values",
@@ -2476,6 +2828,9 @@ def validate_document(model: ExportModel, output: Path) -> list[str]:
                 errors.append(f"Process map for {bot.name} contains an empty UI stage: {stage.title}")
             if not stage.application or not stage.detail:
                 errors.append(f"Process map for {bot.name} has incomplete stage context: {stage.title}")
+    for resource in model.resources:
+        if resource.kind == "Unresolved task/subtask reference" and str(sanitize(display_path(resource.target))) not in text:
+            errors.append("Document omits an unresolved task/subtask reference.")
     if output.stat().st_size < 10_000:
         errors.append("Generated Word document is unexpectedly small.")
     return errors
@@ -2496,6 +2851,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="AA360 export ZIP, extracted export folder, or task-bot file")
     parser.add_argument("--output", type=Path, help="Output .docx path")
+    parser.add_argument(
+        "--report-level", choices=REPORT_LEVELS, default="detailed",
+        help="high-level: purpose, maps and subtasks only; detailed: overview plus all actions (default)",
+    )
     parser.add_argument("--cache-dir", type=Path, help="Normalized-model cache directory")
     parser.add_argument("--no-cache", action="store_true", help="Disable normalized-model cache reads and writes")
     parser.add_argument(
@@ -2538,8 +2897,8 @@ def main() -> int:
                 write_evidence_bundle(model, bundle_path, args.bundle_redaction)
                 print(f"Evidence bundle: {bundle_path} ({bundle_path.stat().st_size:,} bytes, {args.bundle_redaction} redaction)")
             if not args.bundle_only:
-                write_document(model, output)
-                errors = validate_document(model, output)
+                write_document(model, output, args.report_level)
+                errors = validate_document(model, output, args.report_level)
                 if errors:
                     for error in errors:
                         print(f"ERROR: {error}", file=sys.stderr)
@@ -2552,8 +2911,15 @@ def main() -> int:
             print(f"Resource dependencies: {len(model.resources)}")
             actions = [action for bot in model.bots for action in bot.actions]
             print(f"Actions: {len(actions)}")
-            print(f"Recorder actions streamlined: {sum(action.package == 'Recorder' for action in actions)}")
-            print(f"Detailed process-map stages: {sum(len(build_detailed_process_stages(bot, model)) for bot in model.bots)}")
+            if not args.bundle_only:
+                print(f"Report level: {args.report_level}")
+                print(f"Action rows rendered: {len(actions) if args.report_level == 'detailed' else 0}")
+                print(f"Recorder rows rendered: {sum(action.package == 'Recorder' for action in actions) if args.report_level == 'detailed' else 0}")
+            print(f"Source process stages: {sum(len(build_detailed_process_stages(bot, model, exception=exception)) for bot in model.bots for exception in (False, True))}")
+            unresolved = [resource for resource in model.resources if resource.kind == "Unresolved task/subtask reference"]
+            print(f"Unresolved task references: {len(unresolved)}")
+            for resource in unresolved:
+                print(f"  {str(sanitize(display_path(resource.target)))}")
             print(f"Input mode: {model.input_mode}")
             if model.input_mode == "zip-stream":
                 archive_size = source.stat().st_size

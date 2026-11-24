@@ -12,9 +12,11 @@
 The generator builds a directed task graph using two evidence sources:
 
 - Manifest `manualDependencies` and `scannedDependencies` produce **Depends on** relationships.
-- Action configurations from commands whose package or command name includes run, execute, task, subtask, or bot produce **Calls** relationships when their repository path or unique bot name matches a discovered task bot.
+- Explicit `TASKBOT` values and task-specific action fields produce **Calls** relationships when their repository path or unique bot name matches a discovered task bot. A generic `filePath` is a task reference only in task/bot command context.
 
 When both exist for the same source and target, **Calls** takes precedence because it represents executable evidence.
+
+Generic run/execute command names or application/script file paths alone do not prove a task call, even when a program's basename matches an included bot. Do not label these launches as missing subtasks. Real unresolved task references remain warnings in both report modes; input/output bindings are not additional task calls. Dependency classification is recomputed from cached source bots, so cache hits follow the same rules.
 
 ## Entry bot selection
 

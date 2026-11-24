@@ -5,10 +5,18 @@
 - Read only manifest/task JSON, cache normalized models, and leave binary resources unread.
 - Strict evidence bundles are the only supported remote-analysis artifact for large exports.
 - Keep the package cross-platform and compatible with Python 3.11+.
-- Preserve execution order and complete action/configuration coverage.
+- Always discover the full source model. Preserve serialized order/nesting and distinguish them from runtime branches/loops; never imply both Else alternatives always execute.
+- Agent reports must explicitly pass `--report-level high-level` or `--report-level detailed`. Honor explicit high-level/overview/summary-only or detailed/full requests; otherwise ask High-level or Detailed for each request. This is a chat choice, not a native VS Code toggle. Direct CLI/API defaults remain detailed.
+- High-level contains only brief evidence-based descriptions, process/architecture maps, and subtasks with call/dependency semantics and unresolved-reference warnings: zero action rows, no configuration dumps, resource inventories or technical notes.
+- Detailed includes the same overview plus resource dependencies, per-bot stage maps, every action/configuration including disabled/Catch/Else actions, and technical notes. Validate detailed action rows against source count; high-level rows must be zero without reducing source discovery or security checks.
 - Keep generated documents, exports, credentials, internal business data, and temporary images out of Git.
-- Process maps must be application-aware, evidence-based, visually polished, and separate normal flow from Catch branches.
+- Maps must be application-aware and evidence-based: top-to-bottom, measured/wrapped cards, approximately 8.7 pt minimum at 7-inch Word width, and at most 1500 x 1850 pixels per sheet. Use continuation headers and separate detailed Catch evidence pages.
+- Multi-bot overviews use a caller-scoped architecture atlas with labelled source-to-target links, stable IDs repeated for shared/cyclic bots, and inventory sheets for isolates. Retain every bot, relationship and unresolved warning; never shrink a giant global graph.
+- Never merge across application/business boundaries merely to force 16 stages, or invent actions, decisions or conditional labels. Conventions are C4/flowchart-inspired, not BPMN compliance.
 - Recorder formatting must omit encoded blobs and retain readable control/action/selector information.
 - Add tests for every parsing or rendering defect fixed.
-- Use calendar versions (`YYYY.MM.DD`), update `VERSION`, package version, `CHANGELOG.md`, and Git tag together.
+- Use calendar versions (`YYYY.MM.DD`); synchronize `VERSION`, `project.version`, `__version__`, the README badge and dated changelog entry. Create a Git tag only when explicitly requested.
 - Generated operational documents remain in process-specific folders beside this repository in the local shared workspace.
+- When updating Sherlock itself, synchronize source, tests, README, both architecture diagrams, skill references and release metadata; refresh personal customizations, then commit and push reviewed source-only changes to the configured GitHub remote. Confirm the remote commit before claiming publication; do not force-push or create tags without explicit permission.
+- Never publish exports, generated reports, caches, credentials or internal business content. Report authentication or remote-conflict blockers plainly rather than treating a local commit as a push.
+- During multi-step work, provide concise progress updates every 30-60 seconds while work remains.

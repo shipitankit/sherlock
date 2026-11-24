@@ -2,6 +2,50 @@
 
 All notable changes use calendar versions in `YYYY.MM.DD` format.
 
+## [2026.11.24] - 2026-11-24
+
+### Changed
+
+- Replaced the outdated README workflow image with a top-to-bottom diagram showing shared discovery/cache handling, explicit High-level and Detailed paths, validation and local-only output.
+- Separated explicitly requested strict evidence bundles from Word report generation in the visual architecture.
+- Saved the source-only maintenance/publishing workflow in repository and personal-agent instructions, including synchronized documentation, remote-commit confirmation and 30-60 second progress updates.
+- Synchronized package, parser, README and release metadata to `2026.11.24`.
+
+### Added
+
+- Regression coverage for release metadata consistency and workflow-diagram structure, report boundaries and local data handling.
+
+## [2026.11.23] - 2026-11-23
+
+### Added
+
+- `--report-level {high-level,detailed}` for two report scopes, with the direct CLI/API default remaining detailed.
+- A chat choice whenever report level is unspecified; explicit high-level/overview/summary-only and detailed/full requests are honored without another question, and the agent always forwards the selected mode.
+- High-level reports limited to brief evidence-based process/bot descriptions, process/architecture maps, and subtasks with call/dependency semantics and unresolved-reference warnings.
+- Caller-scoped multi-bot architecture atlases with labelled source-to-target links, stable shared/cyclic bot IDs, continuation sheets, and inventory sheets for isolates; single-bot overviews retain a workflow map.
+- Public C4, OMG BPMN and flowchart design references with original summaries and an explicit C4/flowchart-inspired, non-BPMN-compliance convention.
+
+### Changed
+
+- Detailed reports include the same high-level overview plus resource dependencies, per-bot workflow/stage maps, every action/configuration including disabled/Catch/Else evidence, and technical notes.
+- Map sheets flow top-to-bottom, use measured card sizes/wrapping, target approximately 8.7 pt minimum text at 7-inch Word width, and remain within 1500 x 1850 pixels. Additional sheets and separate Catch evidence pages replace giant shrinking diagrams.
+- Stage grouping preserves application/business boundaries rather than forcing 16 stages. Source order is distinguished from runtime branches/loops without fabricated actions, decisions, or conditional labels.
+- Completeness is mode-aware: detailed action-row count equals source count; high-level count is zero, with no configuration dumps, resource inventories, or technical Documentation Notes. Both modes retain full source discovery, unresolved warnings, map coverage and security checks.
+- PowerShell wrapper forwards a validated report level, defaults to detailed, and adds `High_Level`/`Detailed` suffixes to dated, versioned DOCX and evidence JSON filenames in the original sibling output folder.
+- README documents report choices and regression cases rather than a hardcoded test count. Calendar metadata is synchronized to `2026.11.23` / `2026-11-23`.
+
+### Fixed
+
+- Personal installer reference copying now enumerates files from the bounded references directory instead of using a non-expanding wildcard with `Copy-Item -LiteralPath`; exact personal-agent skill-instruction replacement is preserved.
+- Task resolution prioritizes canonical paths and manifest rename aliases, excludes ordinary input bindings, and reports missing targets in both modes.
+- Generic application/script launches and file paths no longer create false task calls or missing-subtask warnings. Explicit task references, real unresolved targets, and cached-source dependency resolution remain covered in both report modes.
+- Recorder selectors, window values and typed literal secrets are sanitized while Credential Vault references remain readable.
+- Opposing menu branches remain distinct, application hand-offs retain their own systems, and ordinary address controls no longer imply deposit processing.
+
+### Preserved
+
+- Local ZIP64 streaming, selective/bounded IO, normalized caching, literal-secret redaction, Credential Vault references, and strict evidence-bundle schema/size/coverage/redaction invariants.
+
 ## [2026.10.29] - 2026-10-29
 
 ### Added

@@ -1,14 +1,14 @@
 ---
 name: aa360-bot-documentation
-description: 'Generate compact Word documentation and process maps from Automation Anywhere 360 (AA360) bot exports. Use when asked to document, convert, explain, map, or create a DOCX from an AA360 ZIP/BXR export, extracted export folder, task bot, master bot, subtasks, dependencies, or multi-bot process.'
-argument-hint: 'AA360 export ZIP, extracted folder, or task-bot file'
+description: 'Generate high-level or detailed Word reports and process maps from Automation Anywhere 360 (AA360) bot exports. Use when asked to document, convert, explain, map, summarize, or create a DOCX from an AA360 ZIP/BXR export, extracted export folder, task bot, master bot, subtasks, dependencies, or multi-bot process.'
+argument-hint: 'AA360 export ZIP, extracted folder, or task-bot file; high-level or detailed report'
 user-invocable: true
 disable-model-invocation: false
 ---
 
 # AA360 Bot Documentation
 
-Create one concise Word document from an Automation Anywhere 360 export. The document must resemble AA360's List view: numbered action rows, nested indentation, compact complete configuration, and process maps. Do not create PDF or Markdown output.
+Create one evidence-based Word report from an Automation Anywhere 360 export. Offer a high-level business/architecture overview or a detailed report with that same overview plus complete AA360 List-style action documentation. Do not create PDF or Markdown output.
 
 ## Inputs
 
@@ -22,29 +22,41 @@ If the user gives only a filename, locate it in Downloads. Prefer the ZIP over a
 
 Never ask the user to attach or upload a large AA360 ZIP. Process it locally by filesystem path. ZIP inputs must be streamed selectively; never extract the complete archive.
 
+## Report-Level Chat Choice
+
+- Resolve the mode for every report request. If unspecified, ask **"Which report would you like: High-level or Detailed?"**, briefly explain the scope below, and wait for the answer. Do not silently default or carry over a previous request's choice.
+- Treat explicit **high-level**, **overview**, or **summary only** as `high-level`; treat **detailed** or **full** as `detailed`. Honor the choice without asking again.
+- This is a chat choice, not a native arbitrary VS Code agent toggle.
+- Always pass `--report-level high-level` or `--report-level detailed` explicitly when acting as the agent. Direct CLI/API calls retain the backward-compatible `detailed` default.
+- **High-level:** only brief evidence-based process/bot descriptions, process/architecture maps, and subtasks with call/dependency semantics and unresolved-reference warnings. No action rows, configuration dumps, resource inventories, or technical Documentation Notes section.
+- **Detailed:** the same high-level overview plus resource dependencies, detailed per-bot workflow/stage maps, all action/configuration evidence including disabled/Catch/Else actions, and technical Documentation Notes.
+- Mode changes presentation, not discovery: retain the full source model, resource/dependency resolution, security checks, and unresolved-reference warnings in both modes.
+
 ## Procedure
 
-1. Identify the export input and a workspace output path ending in `.docx`.
+1. Identify the export input, resolve the report-level choice above, and choose a local output path ending in `.docx`. Use `High_Level` or `Detailed` in the filename so the two reports do not overwrite each other.
 2. Ensure Python dependencies are available:
    - `python-docx`
    - `pillow`
-3. Run the installed Sherlock package with an explicit output path:
+3. Run the installed Sherlock package with an explicit report level and output path:
 
-   `python -m sherlock_aa360 <export> --output <local-shared-output.docx>`
+   `python -m sherlock_aa360 "<export>" --report-level high-level --output "<local-shared-output>_High_Level.docx"`
+
+   For detailed output, use `--report-level detailed` and a `Detailed` filename suffix.
 
 4. Read the command summary and confirm:
    - task-bot count
    - entry/master bot selection
    - task relationships
    - resource dependency count
-   - total action count
+   - selected report level, total source action count, and rendered action-row count (zero for high-level; source count for detailed)
    - input mode and archive entries indexed
    - selected bytes read and extraction avoided
    - normalized-cache hit/miss state
    - output path
-5. If an unresolved task/subtask reference is reported in the generated component section, tell the user that the referenced bot was not bundled in the export. Recommend re-exporting the process with dependencies or adding that task bot to the same export.
-6. Save generated Word documents outside this Git repository, in a process-specific folder beside the `Sherlock` project in the local shared workspace. Leave only the requested Word document in that output folder.
-7. Link the generated Word document in the final response and summarize bot/action/dependency coverage.
+5. Surface every unresolved task/subtask reference in either mode and in the final response. Explain that the target could not be resolved from the supplied export; recommend re-exporting with dependencies or checking the referenced path/name. Never hide the warning because the report is high-level.
+6. Save generated Word documents outside this Git repository, in a process-specific folder beside the `Sherlock` project in the local shared workspace. Keep scratch images/intermediate files out of the output folder; retain existing mode outputs and explicitly requested evidence bundles.
+7. Link the generated Word document in the final response and summarize the selected mode and bot/action/dependency coverage. Distinguish source actions discovered from action rows rendered.
 
 ## Large Export Processing
 
@@ -61,22 +73,27 @@ See [large-export processing](./references/large-export-processing.md) for archi
 
 ## Required Document Layout
 
-1. **End-to-End Process Map**
-   - Single bot: derive sequence-preserving, business-specific stages from process-stage assignments, Step titles, Recorder navigation, database operations, files, reports, emails, and subtask calls.
-   - Multiple bots: show entry/master bots, subtask/dependent bots, call/dependency arrows, business purpose, applications, and action coverage.
-   - Identify the overall business process, each bot's role and purpose, the responsible application/system for every stage, the concrete operation, and the expected output or hand-off.
-   - Use polished cards, application color coding and badges, clear arrows, shadows, meaningful headings, and a separate business-continuity path. Do not generate a rudimentary generic flowchart.
-2. **Process Components and Dependencies**
-   - Identify entry bots, subtasks, task relationships, unresolved task references, and non-task resources.
-   - Do not include AA360 package inventories.
-3. **Action Steps**
-   - Create a subsection for every task bot.
-   - For multi-bot exports, include a process map for each bot.
+### Shared high-level overview (both modes)
+
+1. **Process and Bot Overview** — brief evidence-based descriptions of the process and each bot's role, purpose, applications, and supported hand-offs. Do not speculate about missing business intent.
+2. **Process / Architecture Map**
+   - Single bot: a top-to-bottom workflow map derived from source-backed business stages.
+   - Multiple bots: a page-bounded architecture atlas per caller with labelled source-to-target call/dependency links. Reuse stable bot IDs across shared/cyclic references and continuation sheets; add bot inventory sheets for isolates.
+   - Keep all bots and relationships. Never force one unreadable global graph or treat dependencies as proof of execution order.
+   - Bot inventory sheets contain bot descriptions, not resource inventories.
+3. **Subtasks and Relationships** — entry bots, subtasks, shared/cyclic relationships, call-versus-dependency semantics, and all unresolved-reference warnings.
+
+High-level stops here: no Action Steps, configuration dumps, resource inventories, or technical Documentation Notes.
+
+### Detailed additions only
+
+4. **Resource Dependencies** — included non-task files such as templates, scripts, drivers, and configuration resources; no AA360 package inventory.
+5. **Per-Bot Workflow Maps and Action Steps**
+   - Include detailed business/application-aware stage maps for every task bot, with separate Catch evidence pages.
    - Include every nested action, Catch/Else branch, disabled action, attribute, and return mapping.
-   - Use compact AA360-style paragraphs rather than per-action tables.
+   - Use compact AA360 List-style paragraphs with nesting rather than per-action tables.
    - Render Recorder actions as readable control interactions rather than serialized UI-object data.
-4. **Documentation Notes**
-   - Explain redaction, dependency resolution, coverage, and source hash.
+6. **Documentation Notes** — technical evidence for redaction, dependency resolution, coverage, source hash, streaming, and cache behavior.
 
 ## Multi-Bot and Dependency Rules
 
@@ -86,24 +103,28 @@ See [large-export processing](./references/large-export-processing.md) for archi
   - manifest `manualDependencies` and `scannedDependencies`
   - task/run/bot command attributes containing repository paths or bot names
 - Prefer an explicit action call over a generic manifest dependency when both describe the same relationship.
+- Require task-specific evidence for calls. Generic run/execute commands and application/script file paths alone are not task calls or unresolved subtasks; retain genuine missing-task warnings in both modes.
 - Determine entry bots as task bots with no incoming relationship, prioritizing names such as Master, Main, Parent, or Orchestrator.
-- Keep non-task files such as templates, scripts, drivers, and configuration files as resource dependencies; do not expand them as bots.
-- Group high-volume generated assets, such as GUID-named recorder PNG files, by folder and file type instead of listing every filename.
+- Discover non-task files such as templates, scripts, drivers, and configuration files as resource dependencies in both modes; do not expand them as bots. Display resource inventories only in detailed reports.
+- In detailed reports, group high-volume generated assets, such as GUID-named recorder PNG files, by folder and file type instead of listing every filename.
 - If a referenced task bot is absent, label it as an unresolved task/subtask reference. Never invent its steps.
-- Support shared subtasks, multiple entry bots, nested subtasks, and cyclic references. Document every discovered bot once.
+- Support shared subtasks, multiple entry bots, nested subtasks, isolated bots, and cyclic references. Describe every discovered bot; repeat its stable ID/card across atlas sheets as needed without inventing duplicate bots.
 
 See [multi-bot coverage](./references/multi-bot-coverage.md) for detection details and limitations.
 
 ## Process Map Quality
 
-- Preserve actual execution order. Do not collect subtask calls first or globally deduplicate stages in a way that changes sequence.
+- Preserve serialized source order and nesting, but distinguish them from runtime branch/loop execution. Do not collect subtask calls first or globally deduplicate stages in a way that changes sequence.
 - Use explicit business terms from bot names, stage variables, Step titles, Recorder menu paths and controls, SQL tables and operations, file names, email subjects, workbook names, and called task bots.
-- Distinguish normal-path actions from Error Handler Catch branches. Show Catch processing in a separate, bot-specific exception/business-continuity lane.
+- Distinguish normal-path actions from Error Handler Catch descendants. Put detailed Catch evidence on separate, bot-specific pages, never inline as unconditional normal flow.
 - Identify applications such as ASIS, SQL Server and its server name, Microsoft Excel, Outlook/email, shared drives/file systems, browsers, and Automation Anywhere 360.
-- Every stage card must include a specific title, concise operational detail, application/system badge, and action count.
-- Overall multi-bot maps must show bot role, purpose, principal applications, action count, and labelled call/dependency arrows.
+- Stage cards include specific titles, concise evidence-based detail, application/system badges, and source-action coverage counts; counts do not prove runtime execution.
+- Multi-bot atlas cards show stable ID, bot role, purpose, principal applications, source-action count, and labelled source-to-target call/dependency relationships.
 - Avoid generic labels such as “Execute business rules,” “Initialise runtime values,” “Read or update database,” or “Send notifications” when the source provides more specific evidence.
-- Annotate repeated stages as conditional paths rather than presenting unexplained duplicates.
+- Do not label repeated stages as conditional without source evidence. Preserve actual branch/loop context and never imply both Else alternatives always execute.
+- Use top-to-bottom sheets, measured card heights/text wrapping, and approximately 8.7 pt minimum text at 7-inch Word width. Each image is at most 1500 x 1850 pixels; add continuation headers and more sheets instead of shrinking.
+- Never merge across application/business boundaries merely to force 16 stages. Retain all relationships/bots across multiple atlas sheets.
+- Use C4/flowchart-inspired conventions with explicit legends; do not claim BPMN compliance or fabricate actions, decisions, or conditional labels.
 
 See [process-map design](./references/process-map-design.md) for derivation and graphics standards.
 
@@ -114,7 +135,7 @@ See [process-map design](./references/process-map-design.md) for derivation and 
 - Keep useful non-selector metadata such as class, parent, state, and index only when populated.
 - Omit base64/binary UI-object blobs, raw serialized objects, thumbnail paths, screenshot paths, and other machine-only capture metadata.
 - Convert HTML-formatted messages to readable plain text while preserving message content.
-- Never omit a Recorder action merely because its internal capture metadata is suppressed.
+- In detailed reports, never omit a Recorder action merely because its internal capture metadata is suppressed. High-level reports intentionally render no action rows.
 
 See [Recorder formatting](./references/recorder-formatting.md) for the extraction rules.
 
@@ -122,13 +143,16 @@ See [Recorder formatting](./references/recorder-formatting.md) for the extractio
 
 - Preserve Credential Vault names, locker names, and attribute names because they are configuration references.
 - Redact literal password, token, secret, private-key, and API-key values.
-- Do not omit disabled actions.
-- Do not list variables or package versions separately; their usage appears in action rows.
+- Retain disabled actions in the discovered model and detailed action rows; do not imply they execute.
+- Do not list variables or package versions separately; detailed reports show their usage in action rows.
 - Do not use detailed action tables.
-- Validate that the Word action-row count equals the combined source action count and that every compact configuration value is present.
-- Validate that Recorder rows contain no encoded blob data, are reasonably compact, and still include their actionable control details.
+- Validate the full source bot/action/dependency model regardless of report level.
+- For detailed reports, validate that the Word action-row count equals the combined source action count and every compact configuration value is present, including disabled/Catch/Else actions.
+- For high-level reports, validate zero action rows and no configuration dumps, resource inventories, or technical Documentation Notes. All source bots, relationships, and unresolved-reference warnings must still be represented.
+- Where Recorder rows are rendered, validate that they contain no encoded blob data, are reasonably compact, and still include actionable control details.
 - Validate that the finished document contains no raw HTML markup.
-- Validate that process-map stages have specific titles, operational details and application context, and that normal maps contain no empty UI stages or prohibited generic labels.
+- Validate map scope, stable IDs, relationship completeness/semantics, specific titles, application context, wrapping, legibility, page bounds and continuation headers. Reject unsupported branch labels or invented activities/decisions.
+- Validate that detailed normal maps contain no Catch descendants, empty UI stages, or prohibited generic labels; check separate Catch evidence pages.
 - For ZIP inputs, validate that full extraction was avoided and report the selected-byte ratio.
 - Validate strict evidence bundles for schema, size, required bot/action coverage and sensitive-value redaction.
 - Ensure at least one process-map image is embedded and no tables are present.

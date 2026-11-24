@@ -1,108 +1,89 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="780" viewBox="0 0 1600 780" role="img" aria-labelledby="title desc">
-  <title id="title">Sherlock AA360 documentation workflow</title>
-  <desc id="desc">A local-first flow that indexes an AA360 ZIP without extraction, streams task definitions, caches the normalized process model, and creates local Word documentation or a small strict evidence bundle.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1780" viewBox="0 0 1500 1780" role="img" aria-labelledby="title desc">
+  <title id="title">Sherlock: High-level and Detailed report architecture</title>
+  <desc id="desc">Complete local discovery and cached models feed shared overview and High-level or Detailed presentation. Strict bundles are separate explicitly requested remote-analysis evidence. No exports or reports are published.</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f7f9fc"/>
-      <stop offset="1" stop-color="#e9f2fb"/>
-    </linearGradient>
-    <linearGradient id="header" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#17365d"/>
-      <stop offset="1" stop-color="#2f75b5"/>
-    </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#17365d" flood-opacity="0.16"/>
-    </filter>
-    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
-      <path d="M0,0 L12,6 L0,12 Z" fill="#5f6b73"/>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#526477" />
     </marker>
-    <style>
-      .title{font:700 40px 'Segoe UI',Arial,sans-serif;fill:#fff}
-      .subtitle{font:400 20px 'Segoe UI',Arial,sans-serif;fill:#dceafb}
-      .step{font:700 22px 'Segoe UI',Arial,sans-serif;fill:#17365d}
-      .detail{font:400 16px 'Segoe UI',Arial,sans-serif;fill:#4a5560}
-      .badge{font:700 14px 'Segoe UI',Arial,sans-serif;fill:#fff}
-      .lane{font:700 18px 'Segoe UI',Arial,sans-serif;fill:#7f0000}
-      .small{font:600 14px 'Segoe UI',Arial,sans-serif;fill:#595959}
-    </style>
+    <style>text{font-family:'Segoe UI',Arial,sans-serif;fill:#17365d}.title{font-size:30px;font-weight:700}.body{font-size:24px}.small{font-size:20px}.flow{fill:none;stroke:#526477;stroke-width:4;marker-end:url(#arrow)}.optional{fill:none;stroke:#526477;stroke-width:3;stroke-dasharray:8 6;marker-end:url(#arrow)}</style>
   </defs>
-  <rect width="1600" height="780" rx="28" fill="url(#bg)"/>
-  <rect x="0" y="0" width="1600" height="120" rx="28" fill="url(#header)"/>
-  <text x="70" y="58" class="title">SHERLOCK</text>
-  <text x="70" y="91" class="subtitle">Evidence-based AA360 investigation, process mapping and Word documentation</text>
-
-  <g stroke="#5f6b73" stroke-width="5" fill="none" marker-end="url(#arrow)">
-    <path d="M315 255 H375"/>
-    <path d="M685 255 H745"/>
-    <path d="M1055 255 H1115"/>
-    <path d="M1270 340 V405"/>
-    <path d="M1115 500 H1055"/>
-    <path d="M745 500 H685"/>
-    <path d="M375 500 H315"/>
+  <rect width="1500" height="1780" rx="24" fill="#f2f6fb" />
+  <rect width="1500" height="125" rx="24" fill="#17365d" />
+  <text x="65" y="57" style="font-size:42px;font-weight:700;fill:white">SHERLOCK</text>
+  <text x="65" y="96" style="font-size:24px;fill:#dceafb">One complete source model. Two report levels. Local-only business data.</text>
+  <g id="local-source">
+    <rect x="390" y="170" width="720" height="125" rx="18" fill="#fff" stroke="#b6c6d8" stroke-width="2" />
+    <text x="420" y="210" class="title">Resolve local export path</text>
+    <text x="420" y="250" class="body">Original ZIP preferred; folder or task JSON supported</text>
+    <text x="420" y="279" class="small">No upload; ask report level in chat if unspecified</text>
   </g>
-
-  <g filter="url(#shadow)">
-    <g transform="translate(55 185)">
-      <rect width="260" height="145" rx="22" fill="#fff" stroke="#4472c4" stroke-width="4"/>
-      <rect width="16" height="145" rx="8" fill="#4472c4"/>
-      <circle cx="50" cy="42" r="25" fill="#4472c4"/><text x="50" y="47" text-anchor="middle" class="badge">ZIP</text>
-      <text x="88" y="39" class="step">Local export path</text>
-      <text x="32" y="86" class="detail">ZIP64, extracted folder</text><text x="32" y="109" class="detail">or task definition</text>
-    </g>
-    <g transform="translate(375 185)">
-      <rect width="310" height="145" rx="22" fill="#fff" stroke="#2f75b5" stroke-width="4"/>
-      <rect width="16" height="145" rx="8" fill="#2f75b5"/>
-      <circle cx="50" cy="42" r="25" fill="#2f75b5"/><text x="50" y="47" text-anchor="middle" class="badge">IDX</text>
-      <text x="88" y="39" class="step">Index without extraction</text>
-      <text x="32" y="86" class="detail">Central directory, manifest</text><text x="32" y="109" class="detail">and resource metadata</text>
-    </g>
-    <g transform="translate(745 185)">
-      <rect width="310" height="145" rx="22" fill="#fff" stroke="#674ea7" stroke-width="4"/>
-      <rect width="16" height="145" rx="8" fill="#674ea7"/>
-      <circle cx="50" cy="42" r="25" fill="#674ea7"/><text x="50" y="47" text-anchor="middle" class="badge">JSON</text>
-      <text x="88" y="39" class="step">Stream task definitions</text>
-      <text x="32" y="86" class="detail">Selected JSON only;</text><text x="32" y="109" class="detail">large binaries remain unread</text>
-    </g>
-    <g transform="translate(1115 185)">
-      <rect width="310" height="145" rx="22" fill="#fff" stroke="#c65911" stroke-width="4"/>
-      <rect width="16" height="145" rx="8" fill="#c65911"/>
-      <circle cx="50" cy="42" r="25" fill="#c65911"/><text x="50" y="47" text-anchor="middle" class="badge">APP</text>
-      <text x="88" y="39" class="step">Model business process</text>
-      <text x="32" y="86" class="detail">Dependencies, applications,</text><text x="32" y="109" class="detail">operations and Catch paths</text>
-    </g>
-    <g transform="translate(1115 425)">
-      <rect width="310" height="145" rx="22" fill="#fff" stroke="#008c95" stroke-width="4"/>
-      <rect width="16" height="145" rx="8" fill="#008c95"/>
-      <circle cx="50" cy="42" r="25" fill="#008c95"/><text x="50" y="47" text-anchor="middle" class="badge">DOC</text>
-      <text x="88" y="39" class="step">Build local outputs</text>
-      <text x="32" y="86" class="detail">Detailed DOCX or strict</text><text x="32" y="109" class="detail">thin evidence bundle</text>
-    </g>
-    <g transform="translate(745 425)">
-      <rect width="310" height="145" rx="22" fill="#fff" stroke="#548235" stroke-width="4"/>
-      <rect width="16" height="145" rx="8" fill="#548235"/>
-      <circle cx="50" cy="42" r="25" fill="#548235"/><text x="50" y="47" text-anchor="middle" class="badge">OK</text>
-      <text x="88" y="39" class="step">Cache and validate</text>
-      <text x="32" y="86" class="detail">Fingerprints, action coverage,</text><text x="32" y="109" class="detail">security and readability</text>
-    </g>
-    <g transform="translate(375 425)">
-      <rect width="310" height="145" rx="22" fill="#fff" stroke="#bf9000" stroke-width="4"/>
-      <rect width="16" height="145" rx="8" fill="#bf9000"/>
-      <circle cx="50" cy="42" r="25" fill="#bf9000"/><text x="50" y="47" text-anchor="middle" class="badge">SEC</text>
-      <text x="88" y="39" class="step">Protect sensitive data</text>
-      <text x="32" y="86" class="detail">Strict bundle redaction and</text><text x="32" y="109" class="detail">local-only source handling</text>
-    </g>
-    <g transform="translate(55 425)">
-      <rect width="260" height="145" rx="22" fill="#fff" stroke="#70ad47" stroke-width="4"/>
-      <rect width="16" height="145" rx="8" fill="#70ad47"/>
-      <circle cx="50" cy="42" r="25" fill="#70ad47"/><text x="50" y="47" text-anchor="middle" class="badge">LOCAL</text>
-      <text x="88" y="39" class="step">Save DOCX locally</text>
-      <text x="32" y="86" class="detail">Shared process folder;</text><text x="32" y="109" class="detail">never committed to Git</text>
-    </g>
+  <g id="selective-discovery">
+    <rect x="390" y="350" width="720" height="125" rx="18" fill="#fff" stroke="#b6c6d8" stroke-width="2" />
+    <text x="420" y="390" class="title">Index without extraction</text>
+    <text x="420" y="430" class="body">Manifest, task candidates and resource metadata</text>
+    <text x="420" y="459" class="small">Bounded reads; large binary resources remain unread</text>
   </g>
-
-  <g transform="translate(70 650)">
-    <rect width="1460" height="78" rx="20" fill="#fff5f5" stroke="#c00000" stroke-width="3"/>
-    <text x="28" y="31" class="lane">CONTINUOUS QUALITY AND VERSION CONTROL</text>
-    <text x="28" y="57" class="small">ZIP64 streaming • bounded reads • normalized cache • strict evidence bundle • calendar releases • automated tests</text>
+  <g id="complete-model">
+    <rect x="390" y="530" width="720" height="125" rx="18" fill="#fff" stroke="#b6c6d8" stroke-width="2" />
+    <text x="420" y="570" class="title">Build complete bot and dependency model</text>
+    <text x="420" y="610" class="body">Cache hit: reuse bots; cache miss: stream task JSON</text>
+    <text x="420" y="639" class="small">All actions, calls, dependencies, resources and missing tasks</text>
   </g>
+  <g id="shared-overview">
+    <rect x="390" y="710" width="720" height="125" rx="18" fill="#fff" stroke="#b6c6d8" stroke-width="2" />
+    <text x="420" y="750" class="title">Derive shared evidence-based overview</text>
+    <text x="420" y="790" class="body">Purpose, applications, maps and subtask relationships</text>
+    <text x="420" y="819" class="small">Caller atlas for multiple bots; workflow map for a single bot</text>
+  </g>
+  <path id="source-to-index" d="M750 295 V350" class="flow" />
+  <path id="index-to-model" d="M750 475 V530" class="flow" />
+  <path id="model-to-overview" d="M750 655 V710" class="flow" />
+  <path id="overview-to-choice" d="M750 835 V880" class="flow" />
+  <path id="model-to-bundle" d="M1110 592 H1160" class="optional" />
+  <g id="strict-bundle">
+    <rect x="1160" y="530" width="300" height="210" rx="18" fill="#fff9ed" stroke="#b6c6d8" stroke-width="2" />
+    <text x="1190" y="570" class="title">Strict bundle</text>
+    <text x="1190" y="610" class="small">Explicit remote-analysis</text>
+    <text x="1190" y="639" class="small">request only</text>
+    <text x="1190" y="668" class="small">Redacted normalized</text>
+    <text x="1190" y="697" class="small">evidence</text>
+    <text x="1190" y="726" class="small">No raw JSON or binaries</text>
+  </g>
+  <g id="report-choice">
+    <path d="M750 880 L930 960 L750 1040 L570 960 Z" fill="#e8eef8" stroke="#4472c4" stroke-width="3" />
+    <text x="750" y="955" text-anchor="middle" class="body">Selected report level</text>
+    <text x="750" y="985" text-anchor="middle" class="small">Presentation only</text>
+  </g>
+  <path id="choice-to-high-level" d="M570 960 H397 V1090" class="flow" />
+  <path id="choice-to-detailed" d="M930 960 H1102 V1090" class="flow" />
+  <g id="high-level-report">
+    <rect x="75" y="1090" width="645" height="190" rx="18" fill="#edf8f7" stroke="#b6c6d8" stroke-width="2" />
+    <text x="105" y="1130" class="title">High-level: overview only</text>
+    <text x="105" y="1170" class="body">Brief bot descriptions, maps and subtasks</text>
+    <text x="105" y="1199" class="body">Unresolved-reference warnings remain visible</text>
+    <text x="105" y="1228" class="small">Zero action rows; no resource inventory or technical notes</text>
+  </g>
+  <g id="detailed-report">
+    <rect x="780" y="1090" width="645" height="190" rx="18" fill="#edf2fb" stroke="#b6c6d8" stroke-width="2" />
+    <text x="810" y="1130" class="title">Detailed: overview plus evidence</text>
+    <text x="810" y="1170" class="body">Resources, per-bot maps, every action/configuration</text>
+    <text x="810" y="1199" class="body">Disabled, Catch and Else evidence; technical notes</text>
+    <text x="810" y="1228" class="small">Separate Catch pages; source order is not runtime order</text>
+  </g>
+  <path id="high-level-to-validation" d="M397 1280 V1330 H750 V1370" class="flow" />
+  <path id="detailed-to-validation" d="M1102 1280 V1330 H750" class="flow" />
+  <g id="mode-validation">
+    <rect x="390" y="1370" width="720" height="135" rx="18" fill="#fff" stroke="#b6c6d8" stroke-width="2" />
+    <text x="420" y="1410" class="title">Validate full coverage, maps and security</text>
+    <text x="420" y="1450" class="body">Detailed rows = source actions; High-level rows = zero</text>
+    <text x="420" y="1479" class="small">Readable page-bounded maps; redact secrets, retain Vault references</text>
+  </g>
+  <path id="validation-to-output" d="M750 1505 V1560" class="flow" />
+  <g id="local-output">
+    <rect x="390" y="1560" width="720" height="125" rx="18" fill="#edf5e9" stroke="#b6c6d8" stroke-width="2" />
+    <text x="420" y="1600" class="title">Save Word locally and report coverage</text>
+    <text x="420" y="1640" class="body">Mode-specific filenames in the sibling process folder</text>
+    <text x="420" y="1669" class="small">Exports, reports and caches are never committed to Git</text>
+  </g>
+  <text x="65" y="1740" class="small">Legend: solid arrows = report pipeline; dashed arrow = explicitly requested optional output. No bots are executed.</text>
 </svg>

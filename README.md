@@ -1,11 +1,13 @@
 # Sherlock
 
-![Version](https://img.shields.io/badge/version-2026.10.29-17365D)
+![Version](https://img.shields.io/badge/version-2026.11.24-17365D)
 ![Python](https://img.shields.io/badge/python-3.11%2B-2F75B5)
 
-**Sherlock** is a custom GitHub Copilot agent and Python package that investigates Automation Anywhere 360 exports and produces concise, validated Word documentation with detailed business-process maps.
+**Sherlock** is a custom GitHub Copilot agent and Python package that investigates Automation Anywhere 360 exports and produces validated **High-level** or **Detailed** Word reports with evidence-based business and architecture maps.
 
 ![Sherlock workflow](docs/sherlock-workflow.svg)
+
+The diagram shows complete local discovery shared by both report levels, followed by separate High-level and Detailed presentation paths. Strict evidence bundles are a separate, explicitly requested output, not a required publishing step.
 
 ## Capabilities
 
@@ -16,12 +18,13 @@
 - Produces a small strictly redacted evidence bundle when remote-only analysis is necessary.
 - Discovers master bots, subtasks, shared components, resources, and unresolved references.
 - Reconstructs bot calls from manifests and action configurations.
-- Builds an orchestration map and a detailed process map for every bot.
+- Requires task-specific evidence for action calls; ordinary application/script launches are not missing subtasks, while genuine unresolved targets remain visible in both report modes.
+- Builds readable caller-scoped architecture atlases for multi-bot exports and a workflow map for single bots; detailed reports add per-bot stage maps.
 - Identifies business purpose, bot role, applications, SQL operations, files, email subjects, Recorder interactions, outputs, and exception paths.
-- Produces compact AA360 List-style action rows with complete readable configuration.
+- Offers a brief process/bot overview or the same overview plus resources, compact AA360 List-style action rows, complete readable configuration, and technical notes.
 - Removes encoded Recorder blobs and raw HTML while retaining actionable details.
 - Preserves Credential Vault references and redacts literal secrets.
-- Validates every action, rendered configuration, process map, and security constraint.
+- Discovers the full source model in both modes and validates mode-specific content, map coverage, unresolved references, and security constraints.
 
 ## Output policy
 
@@ -30,10 +33,10 @@ Operational Word documents and AA360 exports are **local only**. They are saved 
 Example layout:
 
 ```text
-Projects/
-├── Sherlock/                         # version-controlled source
-└── Bpay_IDPS_2.0_Documentation/      # local generated output
-    └── Bpay_IDPS_2.0_AA360_Documentation.docx
+Projects\
+├── Sherlock\                         # version-controlled source
+└── My_Process_Documentation\         # local generated output
+    └── My_Process_AA360_Documentation_20261124_v2026.11.24_High_Level.docx
 ```
 
 ## Quick start
@@ -47,6 +50,8 @@ Select the **Sherlock** agent in Copilot Chat and ask:
 
 > Export.20261028_131926.axs219.zip is in Downloads. Create the AA360 Word documentation in the local shared workspace.
 
+Sherlock asks **"Which report would you like: High-level or Detailed?"** whenever the request leaves the mode unspecified. Requests that already say **high-level**, **overview**, or **summary only** select High-level; **detailed** or **full** selects Detailed without another question. The choice is made in chat, not through a native arbitrary VS Code agent toggle.
+
 Install or refresh Sherlock in the personal VS Code profile:
 
 ```powershell
@@ -56,14 +61,35 @@ Install or refresh Sherlock in the personal VS Code profile:
 Or run the local wrapper:
 
 ```powershell
-.\scripts\run-sherlock.ps1 -Source "$HOME\Downloads\Export.zip" -ProcessName "My Process"
+.\scripts\run-sherlock.ps1 -Source "$HOME\Downloads\Export.zip" -ProcessName "My Process" -ReportLevel high-level
 ```
 
 Direct CLI usage:
 
 ```powershell
-python -m sherlock_aa360 "$HOME\Downloads\Export.zip" --output "..\My_Process_Documentation\My_Process_AA360_Documentation.docx"
+python -m sherlock_aa360 "$HOME\Downloads\Export.zip" --report-level high-level `
+    --output "..\My_Process_Documentation\My_Process_AA360_Documentation_High_Level.docx"
+
+python -m sherlock_aa360 "$HOME\Downloads\Export.zip" --report-level detailed `
+    --output "..\My_Process_Documentation\My_Process_AA360_Documentation_Detailed.docx"
 ```
+
+## Report levels
+
+The CLI accepts `--report-level {high-level,detailed}`. Direct CLI/API calls and the PowerShell wrapper default to `detailed` for backward compatibility. The chat agent always passes the selected level explicitly.
+
+- **High-level** contains only brief evidence-based process/bot descriptions, process/architecture maps, and subtasks with call/dependency semantics and unresolved-reference warnings. It has **zero action rows** and no configuration dumps, resource inventories, or technical Documentation Notes.
+- **Detailed** includes the **same high-level overview**, plus resource dependencies, detailed per-bot workflow/stage maps, every action and configuration (including disabled actions, Catch and Else branches), and technical Documentation Notes.
+
+Both modes discover the full source model and enforce security checks. High-level never hides unresolved references. Validation requires detailed action-row count to equal the source count and high-level action-row count to be zero.
+
+For multi-bot overviews, Sherlock uses a page-bounded **architecture atlas per caller**, with labelled source-to-target call/dependency links. Stable bot IDs repeat for shared/cyclic references; inventory sheets retain isolated bots. A dependency is not proof of runtime execution order. Single-bot high-level reports use a workflow map.
+
+Maps flow top-to-bottom with measured card sizes and wrapping, approximately 8.7 pt minimum text at 7-inch Word width, and sheets no larger than 1500 x 1850 pixels. Continuation sheets retain every bot/relationship; detailed Catch evidence has separate pages. Stages are never merged across application/business boundaries merely to force 16 stages. Source order is distinguished from runtime branches/loops: both Else alternatives are not presented as always executing, and no actions, decisions or conditional labels are invented.
+
+These are **C4/flowchart-inspired conventions, not BPMN compliance**. Design sources and short summaries are in the [process-map reference](.github/skills/aa360-bot-documentation/references/process-map-design.md). Maps render locally; no source/business data is sent to external diagram services.
+
+The wrapper preserves the process-specific sibling output folder and dated version naming, adding `High_Level` or `Detailed` to both DOCX and evidence JSON filenames so mode outputs do not overwrite each other. Direct CLI users choose their own output filenames.
 
 ## Large exports
 
@@ -88,20 +114,22 @@ Available controls:
 - `--bundle-redaction strict` — redact emails, local paths, servers, SQL and literal secrets.
 - `--bundle-redaction secrets` — retain business configuration while redacting literal secrets only.
 
+Only strict bundles are supported for remote analysis; secret-only bundles are for authorized local review.
+
 See [large-export architecture](docs/large-export-architecture.md) for safety, caching and remote-analysis details.
 
 ## Business workflow
 
 ```mermaid
-flowchart LR
-    A[AA360 export] --> B[Discover bots and dependencies]
-    B --> C[Build bot orchestration graph]
-    C --> D[Infer business stages and applications]
-    D --> E[Render detailed process maps]
-    B --> F[Render compact action steps]
-    E --> G[Assemble Word document]
-    F --> G
-    G --> H[Validate completeness and security]
+flowchart TB
+    A[Local AA360 export] --> B[Selective discovery and normalized cache]
+    B --> C[Full bot, action and dependency model]
+    C --> D[Evidence-based overview, maps and subtask warnings]
+    D --> E{Selected report level}
+    E -->|high-level| F[Overview only: no action rows or resource inventory]
+    E -->|detailed| G[Same overview plus resources, per-bot maps, all actions and notes]
+    F --> H[Mode-aware coverage, map and security validation]
+    G --> H
     H --> I[Save DOCX to local shared folder]
 ```
 
@@ -122,7 +150,7 @@ python -m pip install -e ".[dev]"
 python -m pytest
 ```
 
-The v2026.10.29 suite contains six tests, including a synthetic large ZIP with an ignored multi-megabyte binary payload and path-traversal entry, plus compression-ratio rejection.
+Regression coverage targets single/multi-bot discovery, calls and dependencies, shared/cyclic/isolated bots and unresolved references; report-level defaults and content boundaries; complete disabled/Catch/Else action evidence; atlas/stage-map coverage, wrapping and page bounds; Recorder/HTML cleanup and secret redaction. Large-export cases exercise selective streaming, unread binary payloads, path-traversal entries, compression-ratio rejection, bounded IO, caching, and strict evidence-bundle invariants.
 
 An optional [GitHub Actions CI template](docs/github-actions-ci-template.yml) is included. Copy it to `.github/workflows/ci.yml` using credentials that have GitHub's separate `workflow` scope to enable hosted CI.
 
@@ -131,9 +159,16 @@ An optional [GitHub Actions CI template](docs/github-actions-ci-template.yml) is
 Sherlock uses calendar versions:
 
 - Package/release version: `YYYY.MM.DD`
-- Git tag: `vYYYY.MM.DD`
+- Current release: `2026.11.24` / `2026-11-24`
+- Git tag convention: `vYYYY.MM.DD` (created only when explicitly requested)
 - Release history: [CHANGELOG.md](CHANGELOG.md)
 - Generated file metadata records its generation date and source hash.
+
+## Maintenance and publishing
+
+When updating Sherlock itself, keep source, tests, README, architecture diagrams, skill references and calendar metadata synchronized. Refresh the personal agent/skill, then commit and push reviewed source-only changes to the configured GitHub repository and confirm the remote commit. Do not force-push or create release tags unless explicitly requested.
+
+Exports, generated Word reports, caches, credentials and internal business content always remain local. If authentication or a remote conflict blocks publishing, report that clearly; a local commit is not a completed push. During multi-step maintenance, provide progress updates every 30-60 seconds while work remains.
 
 ## Security
 

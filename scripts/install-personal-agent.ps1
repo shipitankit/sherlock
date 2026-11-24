@@ -18,7 +18,8 @@ $personalAgent = $repositoryAgent.Replace(
 Set-Content -LiteralPath (Join-Path $promptFolder 'sherlock.agent.md') -Value $personalAgent -Encoding utf8
 
 Copy-Item -LiteralPath (Join-Path $repositoryRoot '.github\skills\aa360-bot-documentation\SKILL.md') -Destination (Join-Path $skillFolder 'SKILL.md') -Force
-Copy-Item -LiteralPath (Join-Path $repositoryRoot '.github\skills\aa360-bot-documentation\references\*') -Destination (Join-Path $skillFolder 'references') -Force
+$referenceDir = Join-Path $repositoryRoot '.github\skills\aa360-bot-documentation\references'
+Get-ChildItem -LiteralPath $referenceDir -File | Copy-Item -Destination (Join-Path $skillFolder 'references') -Force
 Copy-Item -LiteralPath (Join-Path $repositoryRoot 'src\sherlock_aa360\generator.py') -Destination (Join-Path $skillFolder 'scripts\generate_aa360_documentation.py') -Force
 
 Write-Output "Installed Sherlock agent: $(Join-Path $promptFolder 'sherlock.agent.md')"
