@@ -91,7 +91,7 @@ BINARY_SUFFIXES = {
     ".exe",
 }
 CALL_PATTERN = re.compile(r"(?i)(run|execute|task|subtask|bot)")
-PARSER_VERSION = "2026.11.24"
+PARSER_VERSION = "2026.11.25"
 REPORT_LEVELS = ("high-level", "detailed")
 CACHE_SCHEMA = "sherlock-aa360-cache/v1"
 EVIDENCE_SCHEMA = "sherlock-aa360-evidence/v1"
@@ -2847,10 +2847,23 @@ def default_output(source: Path) -> Path:
     return parent / "AA360_Documentation" / f"{safe_name}_AA360_Documentation.docx"
 
 
+def documentation_output(model: ExportModel, output_dir: Path, report_level: str) -> Path:
+    """Dated, versioned, mode-specific report path inside a process-specific folder."""
+    process = re.sub(r"[^A-Za-z0-9._-]+", "_", str(sanitize(business_process_name(model)))).strip("._") or "AA360_Export"
+    suffix = "High_Level" if report_level == "high-level" else "Detailed"
+    filename = f"{process}_AA360_Documentation_{model.generated_at:%Y%m%d}_v{PARSER_VERSION}_{suffix}.docx"
+    return output_dir / f"{process}_Documentation" / filename
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="AA360 export ZIP, extracted export folder, or task-bot file")
-    parser.add_argument("--output", type=Path, help="Output .docx path")
+    destination = parser.add_mutually_exclusive_group()
+    destination.add_argument("--output", type=Path, help="Output .docx path")
+    destination.add_argument(
+        "--output-dir", type=Path,
+        help="Folder in which Sherlock creates <Process>_Documentation and names a dated, versioned, mode-specific report",
+    )
     parser.add_argument(
         "--report-level", choices=REPORT_LEVELS, default="detailed",
         help="high-level: purpose, maps and subtasks only; detailed: overview plus all actions (default)",
@@ -2877,7 +2890,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     source = args.source.expanduser().resolve()
-    output = (args.output or default_output(source)).expanduser().resolve()
+    output = None if args.output_dir else (args.output or default_output(source)).expanduser().resolve()
     if args.bundle_only and not args.evidence_bundle:
         print("ERROR: --bundle-only requires --evidence-bundle.", file=sys.stderr)
         return 2
@@ -2897,6 +2910,8 @@ def main() -> int:
                 write_evidence_bundle(model, bundle_path, args.bundle_redaction)
                 print(f"Evidence bundle: {bundle_path} ({bundle_path.stat().st_size:,} bytes, {args.bundle_redaction} redaction)")
             if not args.bundle_only:
+                if output is None:
+                    output = documentation_output(model, args.output_dir.expanduser().resolve(), args.report_level)
                 write_document(model, output, args.report_level)
                 errors = validate_document(model, output, args.report_level)
                 if errors:
@@ -2929,6 +2944,7 @@ def main() -> int:
                 print("Full extraction: avoided")
                 print(f"Normalized cache: {'hit' if model.cache_hit else ('disabled' if args.no_cache else 'miss/write')}")
             if not args.bundle_only:
+                print("Validation: passed")
                 print(f"Word: {output} ({output.stat().st_size:,} bytes)")
             return 0
     except Exception as exc:

@@ -2,6 +2,19 @@
 
 All notable changes use calendar versions in `YYYY.MM.DD` format.
 
+## [2026.11.25] - 2026-11-25
+
+### Changed
+
+- The Sherlock agent and skill now ask only for the report level (when the request does not state it), then run one generator command and rely on its built-in validation. They no longer run dependency checks, `--help`, ZIP inspection, custom validation scripts or clean-up commands, which previously caused about ten terminal approval prompts per report.
+- The personal installer writes the shared workspace path into the personal agent and skill command, writes the personal `SKILL.md` as UTF-8 without a BOM, and fails if the command placeholder is missing.
+- Synchronized package, parser, README and release metadata to `2026.11.25`.
+
+### Added
+
+- `--output-dir`, which creates `<Process>_Documentation\<Process>_AA360_Documentation_<yyyyMMdd>_v<version>_<High_Level|Detailed>.docx` (the wrapper's naming), and a `Validation: passed` summary line. `--output` and `--output-dir` are mutually exclusive.
+- A README `chat.tools.terminal.autoApprove` rule that matches only the agent's exact command shape, with tests that keep it in sync with the agent and skill and reject chained commands, subexpressions, escapes and smart quotes.
+
 ## [2026.11.24] - 2026-11-24
 
 ### Changed

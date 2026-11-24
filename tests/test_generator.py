@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import sys
 import zipfile
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -568,6 +570,86 @@ def test_high_level_bundle_only_keeps_full_action_evidence(tmp_path: Path, monke
     payload = json.loads(bundle.read_text(encoding="utf-8"))
     assert sum(len(bot["actions"]) for bot in payload["bots"]) == 3
     assert "business@example.com" not in bundle.read_text(encoding="utf-8")
+
+
+def test_output_dir_names_dated_versioned_mode_specific_reports(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    write_bot(root / "Automation Anywhere" / "Bots" / "Pay Run (AU)" / "Main Bot", [])
+    model = generator.load_export(root, generator.PreparedInput(root, None))
+    model.generated_at = datetime(2026, 1, 2, 9, 30)
+    workspace = tmp_path / "Projects"
+    stem = f"Pay_Run_AU_AA360_Documentation_20260102_v{generator.PARSER_VERSION}"
+    folder = workspace / "Pay_Run_AU_Documentation"
+    assert generator.documentation_output(model, workspace, "high-level") == folder / f"{stem}_High_Level.docx"
+    assert generator.documentation_output(model, workspace, "detailed") == folder / f"{stem}_Detailed.docx"
+
+
+def test_cli_output_dir_writes_validated_report_in_process_folder(tmp_path: Path, monkeypatch, capsys) -> None:
+    source = tmp_path / "Export.20261124_120000.tester.zip"
+    build_large_test_zip(source)
+    workspace = tmp_path / "Projects"
+    monkeypatch.setattr(sys, "argv", [
+        "sherlock", str(source), "--report-level", "detailed", "--output-dir", str(workspace), "--no-cache",
+    ])
+    assert generator.main() == 0
+    summary = capsys.readouterr().out
+    reports = list(workspace.glob("*/*.docx"))
+    assert len(reports) == 1
+    assert reports[0].parent.name == "Large_Demo_Documentation"
+    version = re.escape(generator.PARSER_VERSION)
+    assert re.fullmatch(rf"Large_Demo_AA360_Documentation_\d{{8}}_v{version}_Detailed\.docx", reports[0].name)
+    assert "Action rows rendered: 3" in summary
+    assert "Validation: passed" in summary
+    assert f"Word: {reports[0].resolve()} (" in summary
+
+
+def test_output_and_output_dir_cannot_be_combined(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["sherlock", "fixture.zip", "--output", "a.docx", "--output-dir", "reports"])
+    with pytest.raises(SystemExit) as exc:
+        generator.parse_args()
+    assert exc.value.code == 2
+
+
+def test_agent_command_matches_only_the_documented_auto_approval_rule() -> None:
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    snippet = next(block for block in re.findall(r"```json\n(.*?)```", readme, re.S) if "autoApprove" in block)
+    rules = json.loads(snippet)["chat.tools.terminal.autoApprove"]
+    assert len(rules) == 1
+    key, rule = next(iter(rules.items()))
+    assert rule == {"approve": True, "matchCommandLine": True}
+    assert key.startswith("/^") and key.endswith("$/")
+    # VS Code evaluates the rule as a JavaScript regex without flags, so \w is ASCII-only.
+    pattern = re.compile(key[1:-1], re.ASCII)
+
+    template = 'python -m sherlock_aa360 "<export>" --report-level <high-level|detailed> --output-dir "<shared workspace>"'
+    agent = (root / ".github" / "agents" / "sherlock.agent.md").read_text(encoding="utf-8")
+    skill = (root / ".github" / "skills" / "aa360-bot-documentation" / "SKILL.md").read_text(encoding="utf-8")
+    assert f"`{template}`" in agent
+    assert f"`{template.replace('<high-level|detailed>', 'high-level')}`" in skill
+
+    export = r"C:\Users\analyst\Downloads\Export.20261028_105316.bxr019 (1).zip"
+    workspace = r"P:\PRD\Robo Program\Bot Sharefiles\AS\Projects"
+    commands = {
+        level: template.replace("<export>", export).replace("<high-level|detailed>", level).replace("<shared workspace>", workspace)
+        for level in generator.REPORT_LEVELS
+    }
+    for command in commands.values():
+        assert pattern.search(command), command
+    command = commands["high-level"]
+    for unsafe in (
+        command + '; "EXIT=$LASTEXITCODE"',
+        command + " | Out-File log.txt",
+        "cd C:\\Temp; " + command,
+        command.replace(workspace, workspace + '"; Remove-Item -Recurse C:\\Data; "'),
+        command.replace(workspace, "$(Remove-Item C:\\Data)"),
+        command.replace(workspace, "`$env:TEMP"),
+        command.replace(workspace, "\u201d; Remove-Item C:\\Data; \u201c"),
+        command.replace(workspace, "\\\\server\\share/../other"),
+        command.replace("--output-dir", "--output"),
+        command.replace("high-level", "summary"),
+    ):
+        assert not pattern.search(unsafe), unsafe
 
 
 def menu_node(value: str) -> dict:

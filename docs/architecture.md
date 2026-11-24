@@ -27,26 +27,28 @@ flowchart TB
     S -.-> G
     S -.-> I
     L[Calendar version] -.-> H
-    M[Sherlock agent and AA360 skill: chat choice if unspecified] -.-> R
+    M[Sherlock agent and AA360 skill: chat choice if unspecified, then one generator command] -.-> R
     P[Large binaries remain unread] -.-> B
 ```
 
 ## Components
 
-- **Sherlock custom agent** — user-facing investigation, report-level chat choice, explicit CLI mode forwarding, and documentation workflow.
+- **Sherlock custom agent** — user-facing investigation, report-level chat choice (its only question), one auto-approvable generator command with explicit `--report-level` and `--output-dir`, and documentation workflow. It relies on the generator's built-in validation instead of extra checks, scripts or clean-up commands.
 - **AA360 documentation skill** — mode-specific content boundaries, operational rules, and quality gates.
-- **Generator package** — export parsing, dependency analysis, process inference, graphics, Word assembly, and validation.
+- **Generator package** — export parsing, dependency analysis, process inference, graphics, Word assembly, and validation. `--output-dir` names a dated, versioned, mode-specific file in a process-specific folder, and a successful run prints `Validation: passed`.
 - **Map renderer (`sherlock_aa360.maps`)** — caller-scoped architecture atlas and per-bot workflow/stage sheets. The personal generator script imports this installed package module; installation still copies the generator entry script, not a second map implementation.
 - **Selective archive reader** — indexes ZIP64 archives and streams only manifest/task JSON without extraction.
 - **Normalized cache** — reuses parsed bot models based on manifest/task CRC fingerprints.
 - **Evidence-bundle writer** — produces small normalized JSON bundles; remote analysis requires strict redaction, while secret-only bundles remain for authorized local review.
 - **Local output wrapper** — forwards `--report-level` explicitly and saves dated, versioned Word documents beside the repository, with `High_Level`/`Detailed` suffixes on DOCX and evidence JSON filenames.
-- **Personal installer** — replaces the exact repository skill-loading instruction for the personal agent and copies only files enumerated from the bounded references directory; it does not rely on wildcard expansion with `-LiteralPath`.
+- **Personal installer** — replaces the exact repository skill-loading instruction for the personal agent, writes the shared workspace path (the repository's parent folder) into the personal agent and skill command, fails if that command placeholder is missing, and copies only files enumerated from the bounded references directory; it does not rely on wildcard expansion with `-LiteralPath`.
 - **Tests and CI template** — protect report boundaries, dependency semantics, Recorder/HTML cleanup, maps, security, and mode-aware completeness.
 
 ## Report-mode contract
 
 The agent asks **"Which report would you like: High-level or Detailed?"** for every request whose mode is unspecified. Explicit `high-level`, `overview`, or `summary only` selects `high-level`; `detailed` or `full` selects `detailed`, without asking again. This is a chat interaction, not a native arbitrary VS Code agent toggle. The agent always passes the chosen `--report-level {high-level,detailed}`. Direct CLI/API calls and the PowerShell wrapper retain the `detailed` default.
+
+After the mode is known, the agent asks nothing else and runs exactly one command, `python -m sherlock_aa360 "<export>" --report-level <level> --output-dir "<shared workspace>"`. Its fixed shape lets a narrow VS Code `chat.tools.terminal.autoApprove` rule (see the README) approve it without matching chained or unusual commands. A zero exit code with `Validation: passed` is the completion signal; on failure the agent reports the `ERROR:` lines instead of running diagnostics.
 
 Report level affects presentation only: discovery, the normalized model/cache, dependency resolution, source action counts, security policy, and bounded archive IO remain complete in both modes.
 

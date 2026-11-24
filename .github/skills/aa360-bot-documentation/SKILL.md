@@ -34,17 +34,18 @@ Never ask the user to attach or upload a large AA360 ZIP. Process it locally by 
 
 ## Procedure
 
-1. Identify the export input, resolve the report-level choice above, and choose a local output path ending in `.docx`. Use `High_Level` or `Detailed` in the filename so the two reports do not overwrite each other.
-2. Ensure Python dependencies are available:
-   - `python-docx`
-   - `pillow`
-3. Run the installed Sherlock package with an explicit report level and output path:
+A report request needs at most one question (the report level) and exactly one terminal command.
 
-   `python -m sherlock_aa360 "<export>" --report-level high-level --output "<local-shared-output>_High_Level.docx"`
+1. Identify the export input with the file search and read tools, not the terminal, and resolve the report-level choice above.
+2. Run the installed Sherlock package once, with an explicit report level and the shared workspace folder that contains the `Sherlock` project:
 
-   For detailed output, use `--report-level detailed` and a `Detailed` filename suffix.
+   `python -m sherlock_aa360 "<export>" --report-level high-level --output-dir "<shared workspace>"`
 
-4. Read the command summary and confirm:
+   For detailed output, use `--report-level detailed`. Sherlock creates `<Process>_Documentation\<Process>_AA360_Documentation_<yyyyMMdd>_v<version>_<High_Level|Detailed>.docx` in that folder, outside this Git repository, so the two reports never overwrite each other. Keep exactly this form, with double-quoted paths and nothing chained before or after it, so the command can be approved automatically.
+
+3. Run no other command: no dependency checks (a missing dependency makes this command fail with install instructions), `--help`, ZIP inspection, validation or review scripts, or clean-up. Create no scratch files, never delete existing reports or requested evidence bundles, and do not read the `references/` files during a normal run.
+4. The command enforces [Security and Quality Rules](#security-and-quality-rules) on the finished document and exits non-zero with `ERROR:` lines if any check fails. Exit code 0 with `Validation: passed` means the report is complete. On failure, report the errors and stop; investigate only if the user asks.
+5. Report from the command summary:
    - task-bot count
    - entry/master bot selection
    - task relationships
@@ -54,9 +55,10 @@ Never ask the user to attach or upload a large AA360 ZIP. Process it locally by 
    - selected bytes read and extraction avoided
    - normalized-cache hit/miss state
    - output path
-5. Surface every unresolved task/subtask reference in either mode and in the final response. Explain that the target could not be resolved from the supplied export; recommend re-exporting with dependencies or checking the referenced path/name. Never hide the warning because the report is high-level.
-6. Save generated Word documents outside this Git repository, in a process-specific folder beside the `Sherlock` project in the local shared workspace. Keep scratch images/intermediate files out of the output folder; retain existing mode outputs and explicitly requested evidence bundles.
-7. Link the generated Word document in the final response and summarize the selected mode and bot/action/dependency coverage. Distinguish source actions discovered from action rows rendered.
+6. Surface every unresolved task/subtask reference in either mode and in the final response. Explain that the target could not be resolved from the supplied export; recommend re-exporting with dependencies or checking the referenced path/name. Never hide the warning because the report is high-level.
+7. Link the generated Word document from the `Word:` line in the final response and summarize the selected mode and bot/action/dependency coverage. Distinguish source actions discovered from action rows rendered.
+
+The sections below describe what the generator produces and enforces. Use them to explain results or to maintain Sherlock; they are not extra steps during report generation.
 
 ## Large Export Processing
 
@@ -69,7 +71,7 @@ Never ask the user to attach or upload a large AA360 ZIP. Process it locally by 
 - For remote-only analysis, generate a strict thin evidence bundle with `--evidence-bundle`, `--bundle-redaction strict` and `--bundle-only`.
 - A strict bundle must redact emails, paths, server names, IP addresses, SQL text and literal secrets, and must not contain raw task JSON or binary data.
 
-See [large-export processing](./references/large-export-processing.md) for architecture and safety details.
+Maintainer reference, not needed during report generation: [large-export processing](./references/large-export-processing.md).
 
 ## Required Document Layout
 
@@ -110,7 +112,7 @@ High-level stops here: no Action Steps, configuration dumps, resource inventorie
 - If a referenced task bot is absent, label it as an unresolved task/subtask reference. Never invent its steps.
 - Support shared subtasks, multiple entry bots, nested subtasks, isolated bots, and cyclic references. Describe every discovered bot; repeat its stable ID/card across atlas sheets as needed without inventing duplicate bots.
 
-See [multi-bot coverage](./references/multi-bot-coverage.md) for detection details and limitations.
+Maintainer reference, not needed during report generation: [multi-bot coverage](./references/multi-bot-coverage.md).
 
 ## Process Map Quality
 
@@ -126,7 +128,7 @@ See [multi-bot coverage](./references/multi-bot-coverage.md) for detection detai
 - Never merge across application/business boundaries merely to force 16 stages. Retain all relationships/bots across multiple atlas sheets.
 - Use C4/flowchart-inspired conventions with explicit legends; do not claim BPMN compliance or fabricate actions, decisions, or conditional labels.
 
-See [process-map design](./references/process-map-design.md) for derivation and graphics standards.
+Maintainer reference, not needed during report generation: [process-map design](./references/process-map-design.md).
 
 ## Recorder and UI Automation Formatting
 
@@ -137,9 +139,11 @@ See [process-map design](./references/process-map-design.md) for derivation and 
 - Convert HTML-formatted messages to readable plain text while preserving message content.
 - In detailed reports, never omit a Recorder action merely because its internal capture metadata is suppressed. High-level reports intentionally render no action rows.
 
-See [Recorder formatting](./references/recorder-formatting.md) for the extraction rules.
+Maintainer reference, not needed during report generation: [Recorder formatting](./references/recorder-formatting.md).
 
 ## Security and Quality Rules
+
+The generator applies these rules and checks them automatically on every run; a failed check makes the command exit non-zero. Do not re-check them with extra commands or scripts.
 
 - Preserve Credential Vault names, locker names, and attribute names because they are configuration references.
 - Redact literal password, token, secret, private-key, and API-key values.

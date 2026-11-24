@@ -1,6 +1,6 @@
 # Sherlock
 
-![Version](https://img.shields.io/badge/version-2026.11.24-17365D)
+![Version](https://img.shields.io/badge/version-2026.11.25-17365D)
 ![Python](https://img.shields.io/badge/python-3.11%2B-2F75B5)
 
 **Sherlock** is a custom GitHub Copilot agent and Python package that investigates Automation Anywhere 360 exports and produces validated **High-level** or **Detailed** Word reports with evidence-based business and architecture maps.
@@ -36,7 +36,7 @@ Example layout:
 Projects\
 ├── Sherlock\                         # version-controlled source
 └── My_Process_Documentation\         # local generated output
-    └── My_Process_AA360_Documentation_20261124_v2026.11.24_High_Level.docx
+    └── My_Process_AA360_Documentation_20261125_v2026.11.25_High_Level.docx
 ```
 
 ## Quick start
@@ -52,7 +52,28 @@ Select the **Sherlock** agent in Copilot Chat and ask:
 
 Sherlock asks **"Which report would you like: High-level or Detailed?"** whenever the request leaves the mode unspecified. Requests that already say **high-level**, **overview**, or **summary only** select High-level; **detailed** or **full** selects Detailed without another question. The choice is made in chat, not through a native arbitrary VS Code agent toggle.
 
-Install or refresh Sherlock in the personal VS Code profile:
+That is the only question. Sherlock then finds the export with file search and runs one command, which writes the report and validates it before printing the summary:
+
+```powershell
+python -m sherlock_aa360 "<export>" --report-level <high-level|detailed> --output-dir "<shared workspace>"
+```
+
+It runs no dependency checks, ZIP inspection, review scripts or clean-up commands, and replies with the Word link plus a coverage summary. To run that one command without an approval prompt, add this rule to your VS Code user settings (**Preferences: Open User Settings (JSON)**):
+
+```json
+{
+  "chat.tools.terminal.autoApprove": {
+    "/^python -m sherlock_aa360 \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\" --report-level (?:high-level|detailed) --output-dir \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\"$/": {
+      "approve": true,
+      "matchCommandLine": true
+    }
+  }
+}
+```
+
+The rule approves only that exact command with plain double-quoted paths. Anything chained before or after it, and paths containing `$`, backticks, `/` or other quote characters, still require approval.
+
+Install or refresh Sherlock in the personal VS Code profile. The installer writes the shared workspace (the folder that contains `Sherlock`) into the personal agent's command:
 
 ```powershell
 .\scripts\install-personal-agent.ps1
@@ -72,6 +93,9 @@ python -m sherlock_aa360 "$HOME\Downloads\Export.zip" --report-level high-level 
 
 python -m sherlock_aa360 "$HOME\Downloads\Export.zip" --report-level detailed `
     --output "..\My_Process_Documentation\My_Process_AA360_Documentation_Detailed.docx"
+
+# Or let Sherlock name it: ..\<Process>_Documentation\<Process>_AA360_Documentation_<yyyyMMdd>_v<version>_Detailed.docx
+python -m sherlock_aa360 "$HOME\Downloads\Export.zip" --report-level detailed --output-dir ".."
 ```
 
 ## Report levels
@@ -89,7 +113,7 @@ Maps flow top-to-bottom with measured card sizes and wrapping, approximately 8.7
 
 These are **C4/flowchart-inspired conventions, not BPMN compliance**. Design sources and short summaries are in the [process-map reference](.github/skills/aa360-bot-documentation/references/process-map-design.md). Maps render locally; no source/business data is sent to external diagram services.
 
-The wrapper preserves the process-specific sibling output folder and dated version naming, adding `High_Level` or `Detailed` to both DOCX and evidence JSON filenames so mode outputs do not overwrite each other. Direct CLI users choose their own output filenames.
+The wrapper preserves the process-specific sibling output folder and dated version naming, adding `High_Level` or `Detailed` to both DOCX and evidence JSON filenames so mode outputs do not overwrite each other. Direct CLI users either choose a filename with `--output` or pass `--output-dir`, which applies the same folder and file naming using the process name from the entry bot's repository folder.
 
 ## Large exports
 
@@ -159,7 +183,7 @@ An optional [GitHub Actions CI template](docs/github-actions-ci-template.yml) is
 Sherlock uses calendar versions:
 
 - Package/release version: `YYYY.MM.DD`
-- Current release: `2026.11.24` / `2026-11-24`
+- Current release: `2026.11.25` / `2026-11-25`
 - Git tag convention: `vYYYY.MM.DD` (created only when explicitly requested)
 - Release history: [CHANGELOG.md](CHANGELOG.md)
 - Generated file metadata records its generation date and source hash.
