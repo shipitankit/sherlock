@@ -20,7 +20,7 @@ The diagram shows complete local discovery shared by both report levels, followe
 - Reconstructs bot calls from manifests and action configurations.
 - Requires task-specific evidence for action calls; ordinary application/script launches are not missing subtasks, while genuine unresolved targets remain visible in both report modes.
 - Builds readable caller-scoped architecture atlases for multi-bot exports and a workflow map for single bots; detailed reports add per-bot stage maps.
-- Lets the chat model design the solution architecture and business-phase process maps: Sherlock writes a strictly redacted design brief, the model writes a phase/system design and hand-draws SVG pages, and Sherlock checks them against the source evidence, enforces a static-SVG safety and legibility contract, and renders them locally with a headless browser.
+- Is AI-powered through the Sherlock agent: the chat model writes the executive summary, process overview, bot purposes, phase narratives, inputs, outputs, business rules, controls, risks, improvements and an AI-opportunities section, and designs the solution architecture and business-phase process maps. Sherlock writes a secrets-redacted design brief, checks the model's prose against the source (evidence action ranges, length, HTML and secret-like text) and its phases and systems against the actions, enforces a static-SVG safety and legibility contract, and renders the diagrams locally with a headless browser. Sherlock itself calls no AI service; without a design file it falls back to rule-based text and maps.
 - Identifies business purpose, bot role, applications, SQL operations, files, email subjects, Recorder interactions, outputs, and exception paths.
 - Offers a brief process/bot overview or the same overview plus resources, compact AA360 List-style action rows, complete readable configuration, and technical notes.
 - Removes encoded Recorder blobs and raw HTML while retaining actionable details.
@@ -53,13 +53,13 @@ Select the **Sherlock** agent in Copilot Chat and ask:
 
 Sherlock asks **"Which report would you like: High-level or Detailed?"** whenever the request leaves the mode unspecified. Requests that already say **high-level**, **overview**, or **summary only** select High-level; **detailed** or **full** selects Detailed without another question. The choice is made in chat, not through a native arbitrary VS Code agent toggle.
 
-That is the only question. Sherlock then finds the export with file search and runs two commands. The first writes a strictly redacted design brief:
+That is the only question. Sherlock then finds the export with file search and runs two commands. The first writes a design brief with literal secrets removed (add `--brief-redaction strict` to also remove emails, paths, servers and SQL):
 
 ```powershell
 python -m sherlock_aa360 "<export>" --design-brief --output-dir "<shared workspace>"
 ```
 
-The chat model reads the brief, writes `<Process>_Map_Design.json` (business phases, systems and flows) and hand-draws the SVG pages for the solution architecture and process maps, following [model-drawn diagrams](.github/skills/aa360-bot-documentation/references/model-drawn-diagrams.md). The second command validates that design and the SVG pages, renders them, and writes and validates the report before printing the summary:
+The chat model reads the brief, writes `<Process>_Map_Design.json` (business phases, systems, flows and the report narrative) and hand-draws the SVG pages for the solution architecture and process maps, following [model-drawn diagrams](.github/skills/aa360-bot-documentation/references/model-drawn-diagrams.md). The second command validates that design and the SVG pages, renders them, and writes and validates the report before printing the summary:
 
 ```powershell
 python -m sherlock_aa360 "<export>" --report-level <high-level|detailed> --output-dir "<shared workspace>"
@@ -161,7 +161,7 @@ flowchart TB
     B --> C[Full bot, action and dependency model]
     C --> D[Evidence-based overview and subtask warnings]
     C --> M[Redacted design brief]
-    M --> N[Chat model designs phases, systems and SVG diagrams]
+    M --> N[Chat model writes narrative, phases, systems and SVG diagrams]
     N --> O[Evidence, safety and legibility checks, local rendering]
     O --> D
     D --> E{Selected report level}

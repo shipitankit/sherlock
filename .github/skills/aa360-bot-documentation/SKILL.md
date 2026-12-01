@@ -41,7 +41,7 @@ A report request needs at most one question (the report level) and two terminal 
 
    `python -m sherlock_aa360 "<export>" --design-brief --output-dir "<shared workspace>"`
 
-3. Read the brief and [model-drawn diagrams](./references/model-drawn-diagrams.md). With the file edit tools, write `<Process>_Map_Design.json` at the printed target and hand-draw the SVG pages it lists: a solution architecture and a process map (with a separate error-handling view) for each entry bot, or each bot for detailed reports. Design each layout for this process rather than reusing a template.
+3. Read the brief and [model-drawn diagrams](./references/model-drawn-diagrams.md). With the file edit tools, write `<Process>_Map_Design.json` at the printed target, including the AI narrative (bot purposes, phase narratives, executive summary, process overview, inputs, outputs, business rules, controls, risks, improvements and AI opportunities), and hand-draw the SVG pages it lists: a solution architecture and a process map (with a separate error-handling view) for each entry bot, or each bot for detailed reports. Design each layout for this process rather than reusing a template.
 4. Run the report with an explicit report level:
 
    `python -m sherlock_aa360 "<export>" --report-level high-level --output-dir "<shared workspace>"`
@@ -56,7 +56,7 @@ A report request needs at most one question (the report level) and two terminal 
    - task relationships
    - resource dependency count
    - selected report level, total source action count, and rendered action-row count (zero for high-level; source count for detailed)
-   - map design origin (model-authored with model-drawn SVG pages, or deterministic fallback)
+   - map design origin (model-authored with model-drawn SVG pages, or deterministic fallback) and narrative origin (AI-authored or rule-based)
    - input mode and archive entries indexed
    - selected bytes read and extraction avoided
    - normalized-cache hit/miss state
@@ -83,26 +83,27 @@ Maintainer reference, not needed during report generation: [large-export process
 
 ### Shared high-level overview (both modes)
 
-1. **Process and Bot Overview** — brief evidence-based descriptions of the process and each bot's role, purpose, applications, and supported hand-offs. Do not speculate about missing business intent.
+1. **Executive Summary and Process Overview** — AI-written when the design has a narrative; otherwise brief rule-based descriptions of the process and each bot's role, purpose, applications, and supported hand-offs. Do not speculate about missing business intent.
 2. **Solution Architecture** — a model-drawn diagram of the AA360 platform (Control Room, Credential Vault, Bot Runner), every bot, and every system the bots use with its real name, data objects and labelled interactions.
 3. **End-to-End Process Map**
    - Each entry bot: a model-drawn map of its business phases in source order, with systems, loops/decisions and a separate error-handling view.
    - Multiple bots: also a page-bounded architecture atlas per caller with labelled source-to-target call/dependency links. Reuse stable bot IDs across shared/cyclic references and continuation sheets; add bot inventory sheets for isolates.
    - Keep all bots and relationships. Never force one unreadable global graph or treat dependencies as proof of execution order.
    - Bot inventory sheets contain bot descriptions, not resource inventories.
-4. **Subtasks and Relationships** — entry bots, subtasks, shared/cyclic relationships, call-versus-dependency semantics, and all unresolved-reference warnings. (In the Word document this is section 2, "Bots and Subtasks".)
+4. **Subtasks and Relationships** — entry bots, subtasks, shared/cyclic relationships, call-versus-dependency semantics, and all unresolved-reference warnings. (In the Word document this is "Bots and Subtasks".)
+5. **AI analysis** (with an AI narrative) — Inputs, Outputs and Business Rules; Controls, Risks and Improvements; and AI Opportunities, each item citing its source actions.
 
 High-level stops here: no Action Steps, configuration dumps, resource inventories, or technical Documentation Notes.
 
 ### Detailed additions only
 
-5. **Resource Dependencies** — included non-task files such as templates, scripts, drivers, and configuration resources; no AA360 package inventory.
-6. **Per-Bot Workflow Maps and Action Steps**
-   - Include business-phase process maps for every task bot, with a separate error-handling view, and group action rows under phase headings.
+6. **Resource Dependencies** — included non-task files such as templates, scripts, drivers, and configuration resources; no AA360 package inventory.
+7. **Per-Bot Workflow Maps and Action Steps**
+   - Include business-phase process maps for every task bot, with a separate error-handling view, and group action rows under phase headings, each introduced by its AI phase narrative when present.
    - Include every nested action, Catch/Else branch, disabled action, attribute, and return mapping.
    - Use compact AA360 List-style paragraphs with nesting rather than per-action tables.
    - Render Recorder actions as readable control interactions rather than serialized UI-object data.
-7. **Documentation Notes** — technical evidence for redaction, dependency resolution, coverage, map-design origin, source hash, streaming, and cache behavior.
+8. **Documentation Notes** — technical evidence for redaction, dependency resolution, coverage, map-design origin, source hash, streaming, and cache behavior.
 
 ## Multi-Bot and Dependency Rules
 
@@ -168,5 +169,6 @@ The generator applies these rules and checks them automatically on every run; a 
 - Validate strict evidence bundles for schema, size, required bot/action coverage and sensitive-value redaction.
 - Validate model-authored designs against the source: every action owned by exactly one phase, Catch actions only in exception phases, evidenced phase kinds and systems, and a named system and flow for every evidenced system kind.
 - Accept model-drawn SVG pages only when they are static (no scripts, foreign objects, external references, entities or event handlers), 1500 px wide and at most 1850 px high, use fonts of at least 26 px, and tag every bot, system and phase exactly once with text showing its name or title. Render them locally in a headless browser as isolated images.
+- Validate AI narratives: non-empty, within length limits, no HTML, redaction placeholders or secret-like text, a purpose per bot and a narrative per phase, and valid bot/action evidence on every input, output, business rule, control and risk. Recommendations and AI opportunities are labelled as suggestions for review.
 - Never commit design briefs, design JSON or SVG diagrams; they contain internal process content.
 - Ensure at least one process-map image is embedded and no tables are present.

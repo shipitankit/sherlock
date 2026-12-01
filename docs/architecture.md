@@ -12,8 +12,8 @@ flowchart TB
     C --> D[Full bot, action and resource dependency model]
     K --> D
     D --> E[Evidence-based business and application overview]
-    D --> X[Strictly redacted design brief]
-    X --> Y[Chat model writes phase/system design and SVG diagrams]
+    D --> X[Secrets-redacted design brief]
+    X --> Y[Chat model writes narrative, phase/system design and SVG diagrams]
     Y --> Z[Evidence, SVG safety and legibility checks; headless-browser rendering]
     Z --> F
     E --> F[Solution architecture, phase process maps and caller atlas]
@@ -41,7 +41,7 @@ flowchart TB
 - **AA360 documentation skill** — mode-specific content boundaries, operational rules, and quality gates.
 - **Generator package** — export parsing, dependency analysis, process inference, graphics, Word assembly, and validation. `--output-dir` names a dated, versioned, mode-specific file in a process-specific folder, and a successful run prints `Validation: passed`.
 - **Map renderer (`sherlock_aa360.maps`)** — caller-scoped architecture atlas and the deterministic fallback process and solution-architecture sheets. The personal generator script imports this installed package module; installation still copies the generator entry script, not a second map implementation.
-- **Design layer (`generator.py`)** — builds the strictly redacted design brief, validates model-authored phase/system designs against the source (action ownership, Catch separation, evidenced kinds and systems), and falls back to a deterministic design when no matching design file exists.
+- **Design layer (`generator.py`)** — builds the design brief (secrets-only or strict redaction), validates model-authored phase/system designs against the source (action ownership, Catch separation, evidenced kinds and systems) and the AI narrative (completeness, length, HTML, secret-like text and evidence ranges), and falls back to a deterministic design when no matching design file exists. Sherlock calls no AI service; the agent's chat model is the AI.
 - **Diagram validator (`sherlock_aa360.diagrams`)** — accepts only static SVG with page bounds, a 26 px minimum font and complete `data-sherlock` coverage keys, then renders each page in headless Edge or Chrome as an isolated `<img>`.
 - **Selective archive reader** — indexes ZIP64 archives and streams only manifest/task JSON without extraction.
 - **Normalized cache** — reuses parsed bot models based on manifest/task CRC fingerprints.

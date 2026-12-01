@@ -112,6 +112,29 @@ MAX_PHASE_SUMMARY = 160
 MAX_SYSTEM_NAME = 48
 MAX_SYSTEM_DETAIL = 200
 MAX_FLOW_LABEL = 90
+MAX_EXECUTIVE_SUMMARY = 1400
+MAX_PROCESS_OVERVIEW = 2400
+MAX_BOT_PURPOSE = 600
+MAX_PHASE_NARRATIVE = 700
+MAX_FINDING_TITLE = 90
+MAX_FINDING_DETAIL = 600
+MAX_FINDINGS = 12
+# narrative key -> (sub-heading, evidence required)
+NARRATIVE_LISTS = {
+    "inputs": ("Inputs", True),
+    "outputs": ("Outputs", True),
+    "business_rules": ("Business rules", True),
+    "controls": ("Controls", True),
+    "risks": ("Risks and failure points", True),
+    "improvements": ("Improvement suggestions", False),
+    "ai_opportunities": ("Where AI can improve this automation", False),
+}
+NARRATIVE_SECTIONS = (
+    ("Inputs, Outputs and Business Rules", ("inputs", "outputs", "business_rules")),
+    ("Controls, Risks and Improvements", ("controls", "risks", "improvements")),
+    ("AI Opportunities", ("ai_opportunities",)),
+)
+BRIEF_REDACTIONS = ("secrets", "strict")
 GENERIC_STAGE_TITLES = frozenset({
     "Execute business rules",
     "Initialise runtime values",
@@ -2493,6 +2516,23 @@ class Phase:
     sequences: tuple[int, ...]
     kind: str = "process"
     exception: bool = False
+    narrative: str = ""
+
+
+@dataclass(frozen=True)
+class Finding:
+    title: str
+    detail: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class Narrative:
+    """Report prose written by the chat model and checked by Sherlock."""
+    executive_summary: tuple[str, ...]
+    process_overview: tuple[str, ...]
+    purposes: dict[str, str]
+    findings: dict[str, tuple[Finding, ...]]
 
 
 @dataclass(frozen=True)
@@ -2517,6 +2557,7 @@ class MapDesign:
     systems: list[SystemSpec]
     flows: list[SystemFlow]
     diagrams: dict[str, list[DiagramPage]] = field(default_factory=dict)
+    narrative: Narrative | None = None
 
     def pages(self, scope: str, caption: str) -> list[MapPage] | None:
         """Model-authored pages for a map scope, or None when Sherlock must draw it."""
@@ -3074,9 +3115,98 @@ def validate_design(raw: Any, model: ExportModel, origin: str = "model-authored"
     for identifier, bot in bot_for_id.items():
         if bot.key not in phases_by_bot:
             errors.append(f"Map design omits bot {identifier} ({bot.name}).")
+    narrative = None
+    if raw.get("narrative") is not None:
+        narrative = validate_narrative(raw, bot_for_id, phases_by_bot, errors)
     if errors:
         return None, errors
-    return MapDesign(origin, phases_by_bot, systems, flows), []
+    return MapDesign(origin, phases_by_bot, systems, flows, narrative=narrative), []
+
+
+def narrative_paragraphs(value: Any, label: str, maximum: int, errors: list[str]) -> tuple[str, ...]:
+    if not isinstance(value, str) or not value.strip():
+        errors.append(f"{label} is missing or empty.")
+        return ()
+    if len(value.strip()) > maximum:
+        errors.append(f"{label} exceeds {maximum} characters ({len(value.strip())}).")
+    parts = tuple(re.sub(r"\s+", " ", part).strip() for part in value.split("\n") if part.strip())
+    for index, part in enumerate(parts, 1):
+        errors += design_text_errors(part, f"{label} paragraph {index}", maximum)
+    return parts
+
+
+def evidence_sequences(spans: Any, total: int) -> tuple[int, ...] | None:
+    if not isinstance(spans, list) or not spans:
+        return None
+    sequences: set[int] = set()
+    for span in spans:
+        if not (
+            isinstance(span, list) and len(span) == 2
+            and all(isinstance(value, int) and not isinstance(value, bool) for value in span)
+            and 1 <= span[0] <= span[1] <= total
+        ):
+            return None
+        sequences.update(range(span[0], span[1] + 1))
+    return tuple(sorted(sequences))
+
+
+def validate_narrative(raw: dict[str, Any], bot_for_id: dict[str, Bot], phases_by_bot: dict[str, list[Phase]],
+                       errors: list[str]) -> Narrative | None:
+    """Check model-written report prose: lengths, no HTML/secrets/placeholders, and action evidence."""
+    section = raw.get("narrative")
+    if not isinstance(section, dict):
+        errors.append("'narrative' must be an object.")
+        return None
+    summary = narrative_paragraphs(section.get("executive_summary"), "narrative.executive_summary",
+                                   MAX_EXECUTIVE_SUMMARY, errors)
+    overview = narrative_paragraphs(section.get("process_overview"), "narrative.process_overview",
+                                    MAX_PROCESS_OVERVIEW, errors)
+    purposes: dict[str, str] = {}
+    for entry in raw.get("bots") or []:
+        bot = bot_for_id.get(entry.get("bot")) if isinstance(entry, dict) else None
+        if bot is None:
+            continue
+        label = f"{entry['bot']} purpose"
+        before = len(errors)
+        errors += design_text_errors(entry.get("purpose"), label, MAX_BOT_PURPOSE)
+        if len(errors) == before:
+            purposes[bot.key] = entry["purpose"].strip()
+    for identifier, bot in bot_for_id.items():
+        for phase in phases_by_bot.get(bot.key, []):
+            if not phase.narrative:
+                errors.append(f"{identifier} {'Catch phase ' + phase.label if phase.exception else 'phase ' + phase.label}"
+                              " needs a 'narrative' when the design has a narrative section.")
+    findings: dict[str, tuple[Finding, ...]] = {}
+    for key, (_, evidence_required) in NARRATIVE_LISTS.items():
+        items = section.get(key)
+        if not isinstance(items, list) or not items:
+            errors.append(f"narrative.{key} needs at least one item.")
+            continue
+        if len(items) > MAX_FINDINGS:
+            errors.append(f"narrative.{key} has more than {MAX_FINDINGS} items.")
+        parsed = []
+        for index, item in enumerate(items[:MAX_FINDINGS], 1):
+            name = f"narrative.{key} item {index}"
+            if not isinstance(item, dict):
+                errors.append(f"{name} must be an object with title and detail.")
+                continue
+            errors += design_text_errors(item.get("title"), f"{name} title", MAX_FINDING_TITLE)
+            errors += design_text_errors(item.get("detail"), f"{name} detail", MAX_FINDING_DETAIL)
+            evidence = ""
+            if item.get("bot") is None and item.get("actions") is None:
+                if evidence_required:
+                    errors.append(f"{name} needs 'bot' and 'actions' evidence ranges.")
+            else:
+                bot = bot_for_id.get(item.get("bot")) if isinstance(item.get("bot"), str) else None
+                sequences = evidence_sequences(item.get("actions"), len(bot.actions)) if bot else None
+                if not sequences:
+                    errors.append(f"{name} evidence needs a known 'bot' and valid [start, end] action ranges.")
+                else:
+                    plural = "s" if len(sequences) > 1 else ""
+                    evidence = f"{item['bot']} action{plural} {format_ranges(sequences)}"
+            parsed.append(Finding(str(item.get("title") or "").strip(), str(item.get("detail") or "").strip(), evidence))
+        findings[key] = tuple(parsed)
+    return Narrative(summary, overview, purposes, findings)
 
 
 def design_bot_phases(entry: dict[str, Any], bot: Bot, identifier: str,
@@ -3151,12 +3281,18 @@ def design_bot_phases(entry: dict[str, Any], bot: Bot, identifier: str,
             for missing in sorted(required - listed - {"credential-vault"}):
                 sequences = [a.sequence for a in actions if a.enabled and missing in action_system_kinds(a)]
                 errors.append(f"{label} omits its {missing} system (actions {format_ranges(sequences)}).")
+            narrative = ""
+            if item.get("narrative") is not None:
+                before = len(errors)
+                errors += design_text_errors(item.get("narrative"), f"{label} narrative", MAX_PHASE_NARRATIVE)
+                if len(errors) == before:
+                    narrative = item["narrative"].strip()
             phases.append(Phase(
                 f"{identifier}:{'catch' if exception else 'phase'}:{index}",
                 f"E{index}" if exception else str(index),
                 str(item.get("title") or "").strip(),
                 str(item.get("summary") or "").strip(),
-                tuple(valid_ids), owned, kind, exception,
+                tuple(valid_ids), owned, kind, exception, narrative,
             ))
         expected = {action.sequence for action in bot.actions if (action.sequence in catch) == exception}
         covered = Counter(sequence for phase in phases if phase.exception == exception for sequence in phase.sequences)
@@ -3174,31 +3310,37 @@ def design_to_json(design: MapDesign, model: ExportModel) -> dict[str, Any]:
     identifiers = bot_identifiers(model)
 
     def phase(item: Phase) -> dict[str, Any]:
-        return {"title": item.title, "summary": item.summary, "kind": item.kind,
+        data = {"title": item.title, "summary": item.summary, "kind": item.kind,
                 "systems": list(item.systems), "actions": sequence_ranges(item.sequences)}
+        if item.narrative:
+            data["narrative"] = item.narrative
+        return data
 
-    return {
+    def bot_entry(key: str, identifier: str) -> dict[str, Any]:
+        entry: dict[str, Any] = {"bot": identifier}
+        if design.narrative and key in design.narrative.purposes:
+            entry["purpose"] = design.narrative.purposes[key]
+        entry["phases"] = [phase(item) for item in design.phases[key] if not item.exception]
+        entry["exception"] = [phase(item) for item in design.phases[key] if item.exception]
+        return entry
+
+    result: dict[str, Any] = {
         "schema": DESIGN_SCHEMA,
         "fingerprint": design_fingerprint(model),
-        "bots": [
-            {
-                "bot": identifier,
-                "phases": [phase(item) for item in design.phases[key] if not item.exception],
-                "exception": [phase(item) for item in design.phases[key] if item.exception],
-            }
-            for key, identifier in identifiers.items()
-        ],
+        "bots": [bot_entry(key, identifier) for key, identifier in identifiers.items()],
         "architecture": {
             "systems": [{"id": s.key, "name": s.name, "kind": s.kind, "detail": s.detail} for s in design.systems],
             "flows": [{"from": identifiers[f.bot], "to": f.system, "label": f.label} for f in design.flows],
         },
     }
+    return result
 
 
 def strict_design_text(value: Any) -> Any:
     if isinstance(value, dict):
         return {
-            key: strict_bundle_value("detail", item) if key in {"title", "summary", "detail", "name", "label"}
+            key: strict_bundle_application(strict_bundle_value("detail", item))
+            if key in {"title", "summary", "detail", "name", "label"}
             and isinstance(item, str) else strict_design_text(item)
             for key, item in value.items()
         }
@@ -3212,8 +3354,19 @@ def design_paths(output: Path, model: ExportModel) -> tuple[Path, Path]:
     return output.with_name(f"{slug}_Map_Design_Brief.json"), output.with_name(f"{slug}_Map_Design.json")
 
 
-def write_design_brief(model: ExportModel, brief: Path, design_path: Path) -> None:
-    """Strictly redacted evidence a chat model needs to author a map design."""
+def write_design_brief(model: ExportModel, brief: Path, design_path: Path, redaction: str = "secrets") -> None:
+    """Redacted evidence the chat model needs to author the design, diagrams and report narrative.
+
+    ``secrets`` keeps business configuration (files, sheets, tables, subjects) and removes literal secrets;
+    ``strict`` also removes emails, paths, servers and SQL text.
+    """
+    if redaction not in BRIEF_REDACTIONS:
+        raise ValueError(f"Unknown brief redaction {redaction!r}.")
+    strict = redaction == "strict"
+
+    def value(name: str, text: str) -> str:
+        return strict_bundle_value(name, text) if strict else text
+
     identifiers = bot_identifiers(model)
     candidate = design_to_json(deterministic_design(model), model)
     bots = []
@@ -3221,11 +3374,12 @@ def write_design_brief(model: ExportModel, brief: Path, design_path: Path) -> No
         bot = model.bot_by_key[key]
         prefixes = exception_branch_prefixes(bot)
         outline = []
+        limit = 180 if strict else 320
         for action in bot.actions:
             flags = ("C" if is_exception_branch_action(action, prefixes) else "") + ("D" if not action.enabled else "")
-            configs = "; ".join(f"{name}={strict_bundle_value(name, value)}" for name, value in compact_configs(action.node))
-            configs = configs if len(configs) <= 180 else configs[:179] + "…"
-            title = strict_bundle_value("title", str(sanitize(action_title(action))))
+            configs = "; ".join(f"{name}={value(name, config)}" for name, config in compact_configs(action.node))
+            configs = configs if len(configs) <= limit else configs[:limit - 1] + "…"
+            title = value("title", str(sanitize(action_title(action))))
             outline.append(f"{action.sequence}|{action.depth}|{action.package}.{action.command}|{flags}|{title}|{configs}")
         evidence: dict[str, list[int]] = defaultdict(list)
         for action in bot.actions:
@@ -3233,27 +3387,39 @@ def write_design_brief(model: ExportModel, brief: Path, design_path: Path) -> No
                 evidence[kind].append(action.sequence)
         bots.append({
             "bot": identifier,
-            "name": strict_bundle_value("detail", str(sanitize(bot.name))),
+            "name": value("detail", str(sanitize(bot.name))),
             "role": bot_role(bot, model),
-            "purpose": strict_bundle_value("detail", str(sanitize(bot_purpose(bot, model)))),
+            "rule_based_purpose": value("detail", str(sanitize(bot_purpose(bot, model)))),
             "action_count": len(bot.actions),
             "catch_actions": sequence_ranges(
                 action.sequence for action in bot.actions if is_exception_branch_action(action, prefixes)
             ),
             "system_evidence": {kind: sequence_ranges(values) for kind, values in evidence.items()},
+            "resources": [
+                value("resource", str(sanitize(display_path(resource.target))))
+                for resource in model.resources if resource.source == bot.key
+            ],
             "outline_format": "sequence|depth|package.command|flags (C=Catch, D=disabled)|title|configuration",
             "outline": outline,
         })
+    narrative_template = {
+        "executive_summary": "2-4 short paragraphs separated by newlines: what the process achieves, for whom, "
+                             "the main systems, outputs and how failures are handled.",
+        "process_overview": "3-6 paragraphs separated by newlines walking through the business flow in order.",
+        **{key: [{"title": "...", "detail": "...", "bot": "B01", "actions": [[1, 1]]}] for key in NARRATIVE_LISTS},
+    }
     payload = {
         "schema": DESIGN_BRIEF_SCHEMA,
         "parser_version": PARSER_VERSION,
         "design_schema": DESIGN_SCHEMA,
+        "redaction": redaction,
         "fingerprint": design_fingerprint(model),
         "design_file": design_path.name,
-        "process": strict_bundle_value("detail", str(sanitize(business_process_name(model)))),
+        "process": value("detail", str(sanitize(business_process_name(model)))),
         "instructions": [
             f"Write {design_path.name} beside this brief: JSON with schema {DESIGN_SCHEMA!r}, this fingerprint, "
-            "and the same structure as candidate_design. Improve the candidate; do not copy redaction placeholders.",
+            "the structure of candidate_design, a 'narrative' object shaped like narrative_template, and a "
+            "'diagrams' list. Improve the candidate; do not copy redaction placeholders.",
             "Group each bot's actions into business phases in source order (typically 5-12 per bot). "
             "'actions' lists inclusive [start, end] ranges: normal phases own the non-Catch actions in their ranges, "
             "'exception' phases own Catch (C) actions. Every action must be owned exactly once.",
@@ -3266,6 +3432,16 @@ def write_design_brief(model: ExportModel, brief: Path, design_path: Path) -> No
             f"architecture.systems: at least one system per evidenced kind (id S1.., name <= {MAX_SYSTEM_NAME}, "
             f"detail <= {MAX_SYSTEM_DETAIL}). architecture.flows: one flow per bot and evidenced kind "
             f"(label <= {MAX_FLOW_LABEL}, describing evidenced operations).",
+            f"Narrative: give every bot entry a 'purpose' (<= {MAX_BOT_PURPOSE} characters) and every phase a "
+            f"'narrative' (<= {MAX_PHASE_NARRATIVE}) explaining what it does to which data and why, including "
+            "loops, decisions and disabled steps. Write as an analyst for business and support readers.",
+            f"Narrative lists ({', '.join(NARRATIVE_LISTS)}): 1-{MAX_FINDINGS} items each with title "
+            f"(<= {MAX_FINDING_TITLE}) and detail (<= {MAX_FINDING_DETAIL}). Inputs, outputs, business_rules, "
+            "controls and risks must cite 'bot' and 'actions' evidence ranges. improvements and ai_opportunities "
+            "are recommendations: say what to change and the benefit, and cite evidence where it applies. "
+            "ai_opportunities covers where AI could improve the automation (for example document understanding, "
+            "anomaly detection, generative summaries or self-healing selectors) and only where the process supports it.",
+            "State facts only from the outline; mark interpretation as such. Never include passwords, tokens or keys.",
         ],
         "phase_kinds": list(PHASE_KINDS),
         "system_kinds": SYSTEM_KIND_LABELS,
@@ -3274,7 +3450,8 @@ def write_design_brief(model: ExportModel, brief: Path, design_path: Path) -> No
             for edge in model.task_edges
         ],
         "bots": bots,
-        "candidate_design": strict_design_text(candidate),
+        "candidate_design": strict_design_text(candidate) if strict else candidate,
+        "narrative_template": narrative_template,
     }
     brief.parent.mkdir(parents=True, exist_ok=True)
     brief.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -3517,7 +3694,7 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
     document.core_properties.author = "Generated from AA360 export"
     document.core_properties.keywords = (
         f"sherlock;report-level={report_level};version={PARSER_VERSION};map-design={design.origin};"
-        f"diagrams={'model-svg' if design.diagrams else 'sherlock'}"
+        f"diagrams={'model-svg' if design.diagrams else 'sherlock'};narrative={'model' if design.narrative else 'none'}"
     )
 
     section = document.sections[0]
@@ -3560,20 +3737,42 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
     run.font.size = Pt(13)
     run.font.color.rgb = RGBColor.from_string("2F5597")
 
-    document.add_heading("1. Process Overview", level=1)
+    narrative = design.narrative
+    numbers = iter(range(1, 100))
+
+    def section_heading(text: str, *, page_break: bool = False) -> int:
+        number = next(numbers)
+        document.add_heading(f"{number}. {text}", level=1).paragraph_format.page_break_before = page_break
+        return number
+
+    def purpose(bot: Bot) -> str:
+        if narrative and bot.key in narrative.purposes:
+            return narrative.purposes[bot.key]
+        return str(sanitize(bot_purpose(bot, model)))
+
+    if narrative:
+        section_heading("Executive Summary")
+        for text in narrative.executive_summary:
+            document.add_paragraph(text)
+    section_heading("Process Overview")
     entries = [model.bot_by_key[key] for key in model.entries]
-    for bot in entries:
-        document.add_paragraph(str(sanitize(bot_purpose(bot, model))))
-    document.add_paragraph(
-        "Descriptions are inferred from the included actions and relationships, not an external business specification."
-    )
-    document.add_heading("2. Bots and Subtasks", level=1)
+    if narrative:
+        for text in narrative.process_overview:
+            document.add_paragraph(text)
+        note = ("Narrative sections were written by an AI model from the bots' source actions and checked by Sherlock "
+                "for evidence references, secrets and formatting. Confirm business intent with the process owner.")
+    else:
+        for bot in entries:
+            document.add_paragraph(purpose(bot))
+        note = "Descriptions are inferred from the included actions and relationships, not an external business specification."
+    document.add_paragraph(note).runs[0].italic = True
+    section_heading("Bots and Subtasks")
     identifiers = bot_identifiers(model)
     for key, identifier in identifiers.items():
         bot = model.bot_by_key[key]
         paragraph = document.add_paragraph(style="List Bullet")
         paragraph.add_run(f"{identifier} | {str(sanitize(bot.name))}").bold = True
-        paragraph.add_run(f" | {bot_role(bot, model)}. {str(sanitize(bot_purpose(bot, model)))}")
+        paragraph.add_run(f" | {bot_role(bot, model)}. {purpose(bot)}")
         outgoing = [edge for edge in model.task_edges if edge.source == bot.key]
         if outgoing:
             relationships = "; ".join(
@@ -3597,7 +3796,7 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
         "Calls means an action reference; Depends on means a manifest dependency, not execution order."
     )
 
-    document.add_heading("3. Solution Architecture", level=1).paragraph_format.page_break_before = True
+    section_heading("Solution Architecture", page_break=True)
     document.add_paragraph(
         "Automation Anywhere 360 bots and the external systems their actions use. Every system and connection "
         "is evidenced by included actions; labels summarise operations, not runtime order or frequency."
@@ -3612,7 +3811,7 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
         )
         add_map_pages(document, orchestration_pages(model), "architecture", "Bot relationships")
 
-    document.add_heading("4. End-to-End Process Map", level=1).paragraph_format.page_break_before = True
+    section_heading("End-to-End Process Map", page_break=True)
     document.add_paragraph(
         "Each numbered card is a business phase in source order, with the systems it uses and the source actions "
         "it covers. Decision and loop badges mark phases containing If/Else or Loop logic; they do not imply that "
@@ -3622,12 +3821,29 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
     for position, bot in enumerate(flow_bots):
         add_map_pages(document, process_pages(bot, model, design), f"workflow:{bot.key}",
                       f"Process flow | {bot_identifiers(model)[bot.key]}", break_first=position > 0)
+    if narrative:
+        for title, keys in NARRATIVE_SECTIONS:
+            section_heading(title, page_break=True)
+            for key in keys:
+                if len(keys) > 1:
+                    document.add_heading(NARRATIVE_LISTS[key][0], level=2)
+                for finding in narrative.findings.get(key, ()):
+                    paragraph = document.add_paragraph(style="List Bullet")
+                    paragraph.add_run(finding.title).bold = True
+                    paragraph.add_run(f". {finding.detail}")
+                    if finding.evidence:
+                        evidence = paragraph.add_run(f"  [Evidence: {finding.evidence}]")
+                        evidence.font.size = Pt(7.5)
+                        evidence.font.color.rgb = RGBColor.from_string("666666")
+        document.add_paragraph(
+            "Recommendations and AI opportunities are AI-generated suggestions for review, not validated designs."
+        ).runs[0].italic = True
     if not detailed:
         output.parent.mkdir(parents=True, exist_ok=True)
         document.save(output)
         return len(document.inline_shapes)
 
-    document.add_heading("5. Resource Dependencies", level=1).paragraph_format.page_break_before = True
+    section_heading("Resource Dependencies", page_break=True)
     for bot in model.bots:
         resources = [
             resource for resource in model.resources
@@ -3647,14 +3863,14 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
         f"Coverage: {len(model.bots)} task bot(s), {total_actions} action(s), "
         f"{len(model.task_edges)} task relationship(s), and {len(model.resources)} resource dependency record(s)."
     )
-    document.add_heading("6. Action Steps", level=1)
+    actions_number = section_heading("Action Steps")
     document.add_paragraph(
         "Actions are listed in serialized execution-tree order and grouped under the process-map phases. "
         "Indentation represents child actions, loops, decisions, Catch branches, and Else branches. "
         "Every configured attribute and result mapping is included."
     )
     for bot_index, bot in enumerate(model.bots, start=1):
-        document.add_heading(f"6.{bot_index} {str(sanitize(bot.name))}", level=2)
+        document.add_heading(f"{actions_number}.{bot_index} {str(sanitize(bot.name))}", level=2)
         document.add_paragraph(f"Repository path: {str(sanitize(display_path(bot.repo_path)))}")
         if bot not in flow_bots:
             add_map_pages(document, process_pages(bot, model, design), f"workflow:{bot.key}",
@@ -3670,6 +3886,10 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
                     name += " (continued)"
                 span = phase_metadata(phase, bot).split(" | ")[0].lower()
                 document.add_heading(f"{name} | {phase.title} | {span}", level=3)
+                if phase.narrative and phase.key not in started:
+                    story = document.add_paragraph(phase.narrative)
+                    story.runs[0].italic = True
+                    story.runs[0].font.color.rgb = RGBColor.from_string("2F3B4C")
                 started.add(phase.key)
                 current = phase
             paragraph = document.add_paragraph(style="AA360 Action")
@@ -3703,7 +3923,7 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
         if bot_index < len(model.bots):
             document.add_page_break()
 
-    document.add_heading("7. Documentation Notes", level=1)
+    section_heading("Documentation Notes")
     digest = hashlib.sha256()
     for bot in model.bots:
         digest.update(bot.definition_bytes())
@@ -3719,6 +3939,11 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
         "Package and variable inventories are intentionally omitted because usage is shown directly in the action rows.",
         f"Process phases and the solution architecture use {design_note}. Every action belongs to exactly one phase; "
         "each system, decision, loop and subtask badge is backed by included actions.",
+        ("The executive summary, overview, bot purposes, phase narratives, inputs, outputs, rules, controls, risks, "
+         "improvements and AI opportunities were written by an AI model from a secrets-redacted outline of the "
+         "source actions. Sherlock checked them for valid action evidence, length, HTML and secret-like text; "
+         "it cannot verify business intent.") if narrative else
+        "Overview text is rule-based; no AI narrative design was supplied.",
         "Credential Vault references are retained as metadata; literal secret-like values are redacted.",
         "Recorder actions show readable control, selector, action, input, timing, and screen-region details; encoded UI-object blobs and screenshot metadata are intentionally omitted.",
         "HTML-formatted messages are converted to readable plain text while preserving their content.",
@@ -3771,6 +3996,22 @@ def validate_document(model: ExportModel, output: Path, report_level: str = "det
         errors.append("Document report-level metadata does not match the requested mode.")
     if f"map-design={design.origin}" not in document.core_properties.keywords:
         errors.append("Document map-design metadata does not match the design used.")
+    narrative = design.narrative
+    if f"narrative={'model' if narrative else 'none'}" not in document.core_properties.keywords:
+        errors.append("Document narrative metadata does not match the design used.")
+    if narrative:
+        headings = [p.text for p in document.paragraphs if p.style.name.startswith("Heading")]
+        for heading in ("Executive Summary", *(title for title, _ in NARRATIVE_SECTIONS)):
+            if not any(heading in text for text in headings):
+                errors.append(f"AI narrative section is missing: {heading}.")
+        expected_text = [*narrative.executive_summary, *narrative.process_overview, *narrative.purposes.values()]
+        expected_text += [finding.title for findings in narrative.findings.values() for finding in findings]
+        if report_level == "detailed":
+            expected_text += [phase.narrative for phases in design.phases.values() for phase in phases if phase.narrative]
+        all_text = "\n".join(p.text for p in document.paragraphs)
+        missing = [item for item in expected_text if item not in all_text]
+        if missing:
+            errors.append(f"Document omits {len(missing)} AI narrative item(s), e.g. {missing[0][:60]!r}.")
     if report_level == "high-level":
         for heading in ("Resource Dependencies", "Action Steps", "Documentation Notes"):
             if any(heading in paragraph.text for paragraph in document.paragraphs if paragraph.style.name.startswith("Heading")):
@@ -3889,7 +4130,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bundle-only", action="store_true", help="Create the evidence bundle without generating DOCX")
     parser.add_argument(
         "--design-brief", action="store_true",
-        help="Write a strictly redacted map-design brief for a chat model instead of a report",
+        help="Write a redacted design brief from which the chat model authors diagrams and narrative, instead of a report",
+    )
+    parser.add_argument(
+        "--brief-redaction", choices=BRIEF_REDACTIONS, default="secrets",
+        help="Design-brief redaction: secrets removes literal secrets only (default); strict also removes "
+             "emails, paths, servers and SQL",
     )
     return parser.parse_args()
 
@@ -3921,8 +4167,8 @@ def main() -> int:
                     output = documentation_output(model, args.output_dir.expanduser().resolve(), args.report_level)
                 brief_path, design_path = design_paths(output, model)
                 if args.design_brief:
-                    write_design_brief(model, brief_path, design_path)
-                    print(f"Design brief: {brief_path} ({brief_path.stat().st_size:,} bytes, strict redaction)")
+                    write_design_brief(model, brief_path, design_path, args.brief_redaction)
+                    print(f"Design brief: {brief_path} ({brief_path.stat().st_size:,} bytes, {args.brief_redaction} redaction)")
                     print(f"Map design target: {design_path}")
                     print(f"Design fingerprint: {design_fingerprint(model)}")
                     return 0
@@ -3955,6 +4201,12 @@ def main() -> int:
                 print(f"Process phases: {sum(not p.exception for p in phases)} normal, {sum(p.exception for p in phases)} Catch")
                 print(f"Systems: {len(design.systems)} ({', '.join(spec.name for spec in design.systems)})")
                 print(f"Map pages: {map_pages}")
+                if design.narrative:
+                    count = sum(len(items) for items in design.narrative.findings.values())
+                    print(f"Narrative: AI-authored (validated), {count} findings, "
+                          f"{sum(bool(p.narrative) for p in phases)} phase narratives")
+                else:
+                    print("Narrative: rule-based (no AI narrative in the design)")
             unresolved = [resource for resource in model.resources if resource.kind == "Unresolved task/subtask reference"]
             print(f"Unresolved task references: {len(unresolved)}")
             for resource in unresolved:

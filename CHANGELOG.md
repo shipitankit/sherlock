@@ -11,12 +11,15 @@ All notable changes use calendar versions in `YYYY.MM.DD` format.
 - Design validation against the source: every action owned by exactly one phase, Catch actions only in exception phases, evidenced phase kinds and systems, and a named system and flow for every evidenced system kind. Every bot, system and phase must appear exactly once in the drawings with its name or title.
 - A Solution Architecture section, phase-grouped action rows, and `Map design:`, `Process phases:`, `Systems:` and `Map pages:` summary lines.
 - The `model-drawn-diagrams.md` skill reference and tests for the SVG contract, design validation, fallback and the brief.
+- AI-written report narrative in the design file: bot purposes, phase narratives, an executive summary, a process overview, and evidence-cited inputs, outputs, business rules, controls and risks, plus improvement suggestions and an AI Opportunities section. Sherlock validates length, HTML, secret-like text, completeness and action-evidence ranges, renders them as new sections and phase introductions, and prints a `Narrative:` summary line.
+- `--brief-redaction {secrets,strict}`. The default `secrets` keeps business names so the narrative can be specific; `strict` also removes emails, paths, servers and SQL (and now also server names inside candidate system names).
 
 ### Changed
 
 - Process maps show business phases instead of fine-grained stages (the 304-action reference export dropped from 12 map pages to 3 diagram pages).
 - The agent and skill run two commands, the brief and the report, with the model designing the diagrams in between. The auto-approval rule also matches the brief command.
 - Without a design file, or with one written for a different export, Sherlock falls back to its own deterministic phase and architecture maps.
+- Word section numbers are assigned in order, so reports with and without an AI narrative are both numbered consecutively.
 - Synchronized package, parser, README and release metadata to `2026.12.02`.
 
 ## [2026.11.25] - 2026-11-25

@@ -32,6 +32,7 @@ def fixture_model(tmp_path: Path) -> generator.ExportModel:
     path.write_text(json.dumps({"triggers": [], "variables": [], "packages": [], "nodes": [
         node("File", "copy", filePath="FixtureTemplate.xlsx"),
         node("Email", "sendMail", toAddress="business@example.com", subject="Fixture report complete"),
+        node("Database", "connect", server="fixture-db", password="FixtureLiteralSecret"),
     ]}), encoding="utf-8")
     return generator.load_export(root, generator.PreparedInput(root, None))
 
@@ -157,7 +158,7 @@ def test_model_drawn_svg_must_tag_every_phase(tmp_path: Path, monkeypatch) -> No
     assert any("exactly once" in error for error in exc.value.errors)
 
 
-def test_design_brief_cli_writes_strictly_redacted_brief(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_design_brief_cli_writes_secrets_redacted_brief(tmp_path: Path, monkeypatch, capsys) -> None:
     model = fixture_model(tmp_path)
     workspace = tmp_path / "Projects"
     monkeypatch.setattr(sys, "argv", [
@@ -166,9 +167,78 @@ def test_design_brief_cli_writes_strictly_redacted_brief(tmp_path: Path, monkeyp
     assert generator.main() == 0
     summary = capsys.readouterr().out
     assert f"Design fingerprint: {generator.design_fingerprint(model)}" in summary
+    assert "secrets redaction" in summary
     briefs = list(workspace.glob("*/*_Map_Design_Brief.json"))
     assert len(briefs) == 1
     text = briefs[0].read_text(encoding="utf-8")
-    assert "business@example.com" not in text
-    assert json.loads(text)["fingerprint"] == generator.design_fingerprint(model)
+    payload = json.loads(text)
+    assert payload["fingerprint"] == generator.design_fingerprint(model)
+    assert payload["redaction"] == "secrets"
+    assert set(payload["narrative_template"]) >= set(generator.NARRATIVE_LISTS)
+    assert "business@example.com" in text
+    assert "FixtureLiteralSecret" not in text
     assert not list(workspace.glob("*/*.docx"))
+
+
+def test_strict_design_brief_removes_business_identifiers(tmp_path: Path) -> None:
+    model = fixture_model(tmp_path)
+    brief = tmp_path / "brief.json"
+    generator.write_design_brief(model, brief, tmp_path / "design.json", "strict")
+    text = brief.read_text(encoding="utf-8")
+    assert "business@example.com" not in text
+    assert "fixture-db" not in text
+    assert "FixtureLiteralSecret" not in text
+
+
+def narrative_design(tmp_path: Path, model: generator.ExportModel) -> dict:
+    raw = generator.design_to_json(generator.deterministic_design(model), model)
+    raw["bots"][0]["purpose"] = "Copies the fixture template and emails the fixture report."
+    for section in ("phases", "exception"):
+        for index, phase in enumerate(raw["bots"][0][section], 1):
+            phase["narrative"] = f"Fixture narrative {section} {index} describing what the phase does."
+    evidence = {"bot": "B01", "actions": [[1, 2]]}
+    raw["narrative"] = {
+        "executive_summary": "The fixture process copies a template.\nIt then emails a report.",
+        "process_overview": "First it copies the template. Then it sends the email.",
+        **{key: [{"title": f"Fixture {key}", "detail": f"Detail for {key}.", **evidence}]
+           for key in generator.NARRATIVE_LISTS},
+    }
+    return raw
+
+
+def test_ai_narrative_is_validated_and_rendered(tmp_path: Path) -> None:
+    model = fixture_model(tmp_path)
+    design, errors = generator.validate_design(narrative_design(tmp_path, model), model)
+    assert errors == []
+    assert design.narrative.executive_summary == ("The fixture process copies a template.", "It then emails a report.")
+    assert design.narrative.findings["risks"][0].evidence == "B01 actions 1–2"
+    for level in generator.REPORT_LEVELS:
+        output = tmp_path / f"{level}.docx"
+        generator.write_document(model, output, level, design)
+        assert generator.validate_document(model, output, level, design) == []
+        document = Document(output)
+        headings = [p.text for p in document.paragraphs if p.style.name == "Heading 1"]
+        assert headings[:2] == ["1. Executive Summary", "2. Process Overview"]
+        assert "8. AI Opportunities" in headings
+        text = "\n".join(p.text for p in document.paragraphs)
+        assert "Copies the fixture template and emails the fixture report." in text
+        assert ("Fixture narrative phases 1" in text) == (level == "detailed")
+        assert "narrative=model" in document.core_properties.keywords
+
+
+@pytest.mark.parametrize(("mutate", "message"), [
+    (lambda raw: raw["narrative"]["risks"][0].pop("actions"), "evidence"),
+    (lambda raw: raw["narrative"]["inputs"][0].update(actions=[[1, 999]]), "evidence"),
+    (lambda raw: raw["narrative"].update(executive_summary="<p>Hello</p>"), "HTML"),
+    (lambda raw: raw["narrative"].update(process_overview="Uses password=Hunter2 to log in."), "secret-like"),
+    (lambda raw: raw["narrative"].update(ai_opportunities=[]), "at least one item"),
+    (lambda raw: raw["bots"][0].pop("purpose"), "purpose"),
+    (lambda raw: raw["bots"][0]["phases"][0].pop("narrative"), "needs a 'narrative'"),
+])
+def test_invalid_ai_narrative_is_rejected(tmp_path: Path, mutate, message: str) -> None:
+    model = fixture_model(tmp_path)
+    raw = narrative_design(tmp_path, model)
+    mutate(raw)
+    design, errors = generator.validate_design(raw, model)
+    assert design is None
+    assert any(message in error for error in errors), errors
