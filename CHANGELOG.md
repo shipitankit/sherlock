@@ -2,6 +2,23 @@
 
 All notable changes use calendar versions in `YYYY.MM.DD` format.
 
+## [2026.12.02] - 2026-12-02
+
+### Added
+
+- Model-designed diagrams. `--design-brief` writes a strictly redacted brief (action outlines, system evidence and a candidate design). The chat model writes `<Process>_Map_Design.json` with business phases, named systems and flows, and hand-draws the solution architecture and process maps as SVG pages.
+- `diagrams.py`, which accepts only static SVG (no scripts, foreign objects, images, external references, entities or event handlers), enforces 1500 px width, at most 1850 px height and fonts of at least 26 px, reads `data-sherlock` coverage keys and renders each page in headless Edge or Chrome as an isolated image.
+- Design validation against the source: every action owned by exactly one phase, Catch actions only in exception phases, evidenced phase kinds and systems, and a named system and flow for every evidenced system kind. Every bot, system and phase must appear exactly once in the drawings with its name or title.
+- A Solution Architecture section, phase-grouped action rows, and `Map design:`, `Process phases:`, `Systems:` and `Map pages:` summary lines.
+- The `model-drawn-diagrams.md` skill reference and tests for the SVG contract, design validation, fallback and the brief.
+
+### Changed
+
+- Process maps show business phases instead of fine-grained stages (the 304-action reference export dropped from 12 map pages to 3 diagram pages).
+- The agent and skill run two commands, the brief and the report, with the model designing the diagrams in between. The auto-approval rule also matches the brief command.
+- Without a design file, or with one written for a different export, Sherlock falls back to its own deterministic phase and architecture maps.
+- Synchronized package, parser, README and release metadata to `2026.12.02`.
+
 ## [2026.11.25] - 2026-11-25
 
 ### Changed

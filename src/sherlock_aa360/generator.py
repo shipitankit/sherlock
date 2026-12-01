@@ -21,15 +21,21 @@ from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Iterator
 
+from sherlock_aa360.diagrams import DiagramPage, inspect_svg, rasterize_svg
 from sherlock_aa360.maps import (
     MAX_PAGE_HEIGHT,
     MIN_FONT_SIZE,
     PAGE_WIDTH,
+    SYSTEM_KIND_LABELS,
+    FlowStep,
     MapItem,
     MapLink,
     MapPage,
+    PlatformBot,
+    SystemNode,
     architecture_map_pages,
-    workflow_map_pages,
+    process_flow_pages,
+    system_architecture_pages,
 )
 
 try:
@@ -91,13 +97,29 @@ BINARY_SUFFIXES = {
     ".exe",
 }
 CALL_PATTERN = re.compile(r"(?i)(run|execute|task|subtask|bot)")
-PARSER_VERSION = "2026.11.25"
+PARSER_VERSION = "2026.12.02"
 REPORT_LEVELS = ("high-level", "detailed")
 CACHE_SCHEMA = "sherlock-aa360-cache/v1"
 EVIDENCE_SCHEMA = "sherlock-aa360-evidence/v1"
 DEFAULT_MAX_JSON_BYTES = 50 * 1024 * 1024
 DEFAULT_MAX_ZIP_ENTRIES = 100_000
 DEFAULT_MAX_COMPRESSION_RATIO = 500.0
+DESIGN_SCHEMA = "sherlock-map-design/v1"
+DESIGN_BRIEF_SCHEMA = "sherlock-map-brief/v1"
+PHASE_KINDS = ("process", "decision", "loop", "subtask")
+MAX_PHASE_TITLE = 70
+MAX_PHASE_SUMMARY = 160
+MAX_SYSTEM_NAME = 48
+MAX_SYSTEM_DETAIL = 200
+MAX_FLOW_LABEL = 90
+GENERIC_STAGE_TITLES = frozenset({
+    "Execute business rules",
+    "Initialise runtime values",
+    "Read or update database",
+    "Send notifications",
+    "Handle exceptions",
+})
+STRUCTURAL_PACKAGES = frozenset({"If", "Loop", "ErrorHandler", "Step", "Comment"})
 
 
 @dataclass
@@ -2454,32 +2476,980 @@ def bot_identifiers(model: ExportModel) -> dict[str, str]:
     return {key: f"B{index:02d}" for index, key in enumerate(ordered, 1)}
 
 
-def bot_workflow_pages(bot: Bot, model: ExportModel) -> list[MapPage]:
-    identifier = bot_identifiers(model)[bot.key]
+# --- Map design: business phases and solution architecture -------------------------------------
+#
+# A design groups each bot's actions into business phases and names the systems the bots use.
+# Sherlock derives a deterministic design from explicit evidence; a chat model may instead author
+# one from a strictly redacted brief. Either way the design must pass the same evidence checks.
 
-    def items(exception: bool) -> list[MapItem]:
-        result = []
-        for index, stage in enumerate(build_detailed_process_stages(bot, model, exception=exception), 1):
-            sequences = stage.action_sequences
-            span = str(sequences[0]) if len(sequences) == 1 else f"{sequences[0]}-{sequences[-1]}"
-            coverage = f"{stage.action_count} action(s); source rows {span}"
-            if stage.context:
-                coverage += "; " + stage.context
-            result.append(MapItem(
-                f"{identifier}:{'catch' if exception else 'stage'}:{index}",
-                stage.title, stage.detail, stage.application, coverage,
+
+@dataclass
+class Phase:
+    key: str
+    label: str
+    title: str
+    summary: str
+    systems: tuple[str, ...]
+    sequences: tuple[int, ...]
+    kind: str = "process"
+    exception: bool = False
+
+
+@dataclass(frozen=True)
+class SystemSpec:
+    key: str
+    name: str
+    kind: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class SystemFlow:
+    bot: str
+    system: str
+    label: str
+
+
+@dataclass
+class MapDesign:
+    origin: str
+    phases: dict[str, list[Phase]]
+    systems: list[SystemSpec]
+    flows: list[SystemFlow]
+    diagrams: dict[str, list[DiagramPage]] = field(default_factory=dict)
+
+    def pages(self, scope: str, caption: str) -> list[MapPage] | None:
+        """Model-authored pages for a map scope, or None when Sherlock must draw it."""
+        selected = self.diagrams.get(scope)
+        if not selected:
+            return None
+        return [
+            MapPage(BytesIO(page.png), f"{caption} | sheet {index} of {len(selected)}", page.inspection.keys, (),
+                    math.floor(page.inspection.minimum_font_size), page.inspection.width, page.inspection.height)
+            for index, page in enumerate(selected, 1)
+        ]
+
+
+class MapDesignError(ValueError):
+    def __init__(self, errors: list[str]) -> None:
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
+def action_system_kinds(action: Action) -> tuple[str, ...]:
+    package = action.package
+    kinds: list[str] = []
+    if package == "Database":
+        kinds.append("database")
+    elif package.startswith("Excel") or package == "GoogleSheets":
+        kinds.append("spreadsheet")
+    elif package in {"File", "Folder", "CsvTxt", "TextFile", "LogToFile", "Pdf", "PDF"}:
+        kinds.append("file-store")
+    elif package in {"Email", "Outlook", "Office365Outlook", "Microsoft365Outlook", "Gmail"}:
+        kinds.append("email")
+    elif package in {"Recorder", "Application", "Window", "Keystrokes", "Screen", "Mouse"}:
+        kinds.append("desktop-app")
+    elif package == "Browser":
+        kinds.append("web-app")
+    elif package in {"RESTWebServices", "Rest", "SOAPWebService", "Http"}:
+        kinds.append("api")
+    if '"CREDENTIAL"' in json.dumps(action.node.get("attributes", []), ensure_ascii=False):
+        kinds.append("credential-vault")
+    return tuple(kinds)
+
+
+def design_fingerprint(model: ExportModel) -> str:
+    digest = hashlib.sha256()
+    for bot in model.bots:
+        digest.update(bot.definition_bytes())
+    return digest.hexdigest()[:16]
+
+
+def process_slug(model: ExportModel) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(sanitize(business_process_name(model)))).strip("._") or "AA360_Export"
+
+
+def sequence_ranges(sequences: Iterable[int]) -> list[list[int]]:
+    ranges: list[list[int]] = []
+    for sequence in sorted(set(sequences)):
+        if ranges and sequence == ranges[-1][1] + 1:
+            ranges[-1][1] = sequence
+        else:
+            ranges.append([sequence, sequence])
+    return ranges
+
+
+def format_ranges(sequences: Iterable[int]) -> str:
+    return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in sequence_ranges(sequences))
+
+
+def design_text(value: str, maximum: int) -> str:
+    """Sanitized single-line text that will pass the design validator, or ''."""
+    text = re.sub(r"\s+", " ", str(sanitize(clean_text(value)))).strip()
+    if "REDACTED" in text.upper() or has_html_markup(text) or "binary UI metadata" in text:
+        return ""
+    return text if len(text) <= maximum else text[: maximum - 1].rstrip() + "…"
+
+
+def design_text_errors(value: Any, label: str, maximum: int, *, title: bool = False) -> list[str]:
+    if not isinstance(value, str) or not value.strip():
+        return [f"{label} is missing or empty."]
+    text = value.strip()
+    errors = []
+    if len(text) > maximum:
+        errors.append(f"{label} exceeds {maximum} characters ({len(text)}).")
+    if has_html_markup(text):
+        errors.append(f"{label} contains HTML markup.")
+    if "REDACTED" in text.upper():
+        errors.append(f"{label} contains a redaction placeholder; describe the step without it.")
+    elif str(sanitize(text)) != text:
+        errors.append(f"{label} contains secret-like or unsupported text.")
+    if title and text in GENERIC_STAGE_TITLES:
+        errors.append(f"{label} is too generic: {text!r}.")
+    return errors
+
+
+def literal_value(value: str) -> str:
+    return "" if not value or "$" in value else value
+
+
+def path_name(value: str) -> str:
+    value = literal_value(value)
+    return PurePosixPath(value.replace("\\", "/")).name if value else ""
+
+
+def join_limited(values: list[str], limit: int) -> str:
+    shown = ", ".join(values[:limit])
+    return shown + (f" +{len(values) - limit} more" if len(values) > limit else "")
+
+
+def database_operations(actions: list[Action]) -> tuple[list[str], list[str]]:
+    queries = [typed_scalar(get_attribute(action.node, "query")) for action in actions if action.package == "Database"]
+    operations = unique_ordered(
+        match.group(1).upper() for query in queries
+        for match in [re.search(r"(?i)\b(select|insert|update|delete|exec(?:ute)?)\b", query)] if match
+    )
+    tables = unique_ordered(
+        match.group(1).strip("[]") for query in queries
+        for match in re.finditer(r"(?i)\b(?:from|into|update)\s+([\w.\[\]]+)", query)
+    )
+    return operations, tables
+
+
+def spreadsheet_sheets(actions: list[Action]) -> list[str]:
+    return unique_ordered(
+        literal_value(typed_scalar(value))
+        for action in actions
+        for name, value in action_attribute_map(action.node).items()
+        if name.casefold() in {"sheetname", "worksheetname"} and not isinstance(value, list)
+    )
+
+
+def command_names(actions: list[Action]) -> list[str]:
+    return unique_ordered(humanize(action.command).lower() for action in actions)
+
+
+def phase_operations(actions: list[Action], bot: Bot, model: ExportModel) -> list[str]:
+    parts: list[str] = []
+    by_kind: dict[str, list[Action]] = defaultdict(list)
+    for action in actions:
+        for kind in action_system_kinds(action):
+            by_kind[kind].append(action)
+    for action in actions:
+        if action_category(action) == "subtask":
+            target = called_bot_for_action(action, bot, model)
+            reference = next(iter(task_reference_values(action)), "")
+            name = target.name if target else (path_name(display_path(reference)) or "unresolved bot")
+            parts.append(f"Runs subtask {clean_business_label(name)}")
+    database = [action for action in by_kind.get("database", []) if action.package == "Database"]
+    if database:
+        operations, tables = database_operations(database)
+        if operations:
+            parts.append(f"{'/'.join(operations)} on {join_limited(tables, 2) or 'the database'}")
+        else:
+            parts.append("Database " + " and ".join(command_names(database)[:2]))
+    sheets = by_kind.get("spreadsheet", [])
+    if sheets:
+        names = spreadsheet_sheets(sheets)
+        text = "Excel: " + join_limited(command_names(sheets), 4)
+        parts.append(text + (f" (sheets {join_limited(names, 3)})" if names else ""))
+    files = [action for action in by_kind.get("file-store", [])]
+    if files:
+        names = unique_ordered(
+            path_name(typed_scalar(get_attribute(action.node, name)))
+            for action in files for name in ("filePath", "folderPath", "path", "destinationFilePath")
+        )
+        text = "Files: " + join_limited(command_names(files), 3)
+        parts.append(text + (f" ({join_limited(names, 2)})" if names else ""))
+    emails = by_kind.get("email", [])
+    if emails:
+        subjects = unique_ordered(typed_scalar(get_attribute(action.node, "subject")) for action in emails)
+        parts.append("Email " + (", ".join(f'"{subject}"' for subject in subjects[:2]) if subjects
+                                 else join_limited(command_names(emails), 2)))
+    desktop = by_kind.get("desktop-app", [])
+    if desktop:
+        parts.append(f"{len(desktop)} UI interaction(s) in {desktop_application_for_bot(bot)}")
+    for kind in ("web-app", "api"):
+        if by_kind.get(kind):
+            parts.append(f"{SYSTEM_KIND_LABELS[kind]}: {join_limited(command_names(by_kind[kind]), 3)}")
+    return [text for part in parts if (text := design_text(part, MAX_PHASE_SUMMARY))]
+
+
+def phase_summary(actions: list[Action], bot: Bot, model: ExportModel) -> str:
+    enabled = [action for action in actions if action.enabled] or actions
+    parts = phase_operations(enabled, bot, model)
+    if not parts:
+        results = unique_ordered(
+            typed_scalar(action.node.get("returnTo")).strip("$") for action in enabled
+            if typed_scalar(action.node.get("returnTo"))
+        )
+        packages = unique_ordered(action.package for action in enabled if action.package not in STRUCTURAL_PACKAGES)
+        if results:
+            parts = ["Sets " + join_limited([humanize(name) for name in results], 3)]
+        elif packages:
+            parts = ["Uses " + join_limited(packages, 4) + " actions"]
+        else:
+            parts = [f"{len(actions)} control-flow action(s)"]
+    summary = design_text("; ".join(parts), MAX_PHASE_SUMMARY)
+    if not any(action.enabled for action in actions) and summary:
+        summary = design_text("Disabled: " + summary, MAX_PHASE_SUMMARY)
+    return (summary[:1].upper() + summary[1:]) if summary else f"{len(actions)} configured action(s)"
+
+
+def phase_kind(actions: list[Action]) -> str:
+    if any(action_category(action) == "subtask" for action in actions):
+        return "subtask"
+    if any(action.package == "If" for action in actions):
+        return "decision"
+    if any(action.package == "Loop" for action in actions):
+        return "loop"
+    return "process"
+
+
+def phase_boundary_title(action: Action) -> str | None:
+    if not action.enabled:
+        return None
+    if action.package == "Step":
+        return typed_scalar(get_attribute(action.node, "title")) or None
+    if action.package == "String" and "stage" in json.dumps(action.node.get("returnTo", {}), ensure_ascii=False).casefold():
+        value = typed_scalar(get_attribute(action.node, "sourceString"))
+        if value and "$" not in value:
+            return value
+    return None
+
+
+def dominant_category(actions: list[Action]) -> str:
+    categories = Counter(
+        category for action in actions
+        if (category := action_category(action)) not in {"logic", "support"}
+    )
+    return categories.most_common(1)[0][0] if categories else "logic"
+
+
+def deterministic_segments(bot: Bot, model: ExportModel, normal: list[Action]) -> list[tuple[str | None, list[Action]]]:
+    by_hierarchy = {action.hierarchy: action for action in bot.actions}
+    starts: dict[int, str | None] = {}
+    titled = False
+    for position, action in enumerate(normal):
+        title = phase_boundary_title(action)
+        if title is not None:
+            titled = True
+            start = action
+            while "." in start.hierarchy:
+                parent = by_hierarchy.get(start.hierarchy.rsplit(".", 1)[0])
+                if (
+                    parent is None or parent.sequence != start.sequence - 1
+                    or parent.package not in {"If", "Loop", "ErrorHandler"}
+                    or parent.command.casefold() in {"catch", "else", "elseif", "finally"}
+                ):
+                    break
+                start = parent
+            if starts.get(start.sequence) is None:
+                starts[start.sequence] = title
+        if action_category(action) == "subtask":
+            starts.setdefault(action.sequence, None)
+            if position + 1 < len(normal):
+                starts.setdefault(normal[position + 1].sequence, None)
+    if not titled:
+        # No explicit business boundaries: coarsen fine stages with the same system context.
+        segments: list[tuple[str | None, list[Action]]] = []
+        previous_key: tuple[str, str] | None = None
+        by_sequence = {action.sequence: action for action in normal}
+        for stage in build_detailed_process_stages(bot, model):
+            actions = [by_sequence[sequence] for sequence in stage.action_sequences]
+            key = (stage.category, stage.application)
+            if segments and key == previous_key and stage.category != "subtask":
+                segments[-1][1].extend(actions)
+            else:
+                segments.append((None, actions))
+            previous_key = key
+        return segments
+    segments = []
+    for action in normal:
+        if not segments or action.sequence in starts:
+            segments.append((starts.get(action.sequence), [action]))
+        else:
+            segments[-1][1].append(action)
+    # Fold control-only segments and a system-free untitled preamble into the next phase.
+    merged: list[tuple[str | None, list[Action]]] = []
+    pending: tuple[str | None, list[Action]] | None = None
+    for index, (title, actions) in enumerate(segments):
+        if pending is not None:
+            title, actions = (pending[0] or title), pending[1] + actions
+            pending = None
+        structural = all(action.package in STRUCTURAL_PACKAGES for action in actions)
+        preamble = index == 0 and title is None and not any(
+            action_system_kinds(action) for action in actions if action.enabled
+        )
+        if (structural or preamble) and index + 1 < len(segments):
+            pending = (title, actions)
+            continue
+        merged.append((title, actions))
+    if pending is not None:
+        merged.append(pending)
+    return merged
+
+
+def deterministic_design(model: ExportModel) -> MapDesign:
+    identifiers = bot_identifiers(model)
+    kinds_present = {kind for bot in model.bots for action in bot.actions for kind in action_system_kinds(action)}
+    system_by_kind: dict[str, str] = {}
+    systems: list[dict[str, str]] = []
+    for kind in SYSTEM_KIND_LABELS:
+        if kind not in kinds_present:
+            continue
+        key = f"S{len(systems) + 1}"
+        system_by_kind[kind] = key
+        actions = [action for bot in model.bots for action in bot.actions if kind in action_system_kinds(action)]
+        systems.append({"id": key, "name": default_system_name(kind, model, actions),
+                        "kind": kind, "detail": system_detail(kind, actions)})
+    flows = []
+    for key, identifier in identifiers.items():
+        bot = model.bot_by_key[key]
+        for kind, system in system_by_kind.items():
+            actions = [action for action in bot.actions if kind in action_system_kinds(action)]
+            if actions:
+                flows.append({"from": identifier, "to": system, "label": flow_label(kind, actions)})
+    bots = []
+    for key, identifier in identifiers.items():
+        bot = model.bot_by_key[key]
+        prefixes = exception_branch_prefixes(bot)
+        normal = [action for action in bot.actions if not is_exception_branch_action(action, prefixes)]
+        phases = []
+        owner: dict[int, str] = {}
+        for title, actions in deterministic_segments(bot, model, normal):
+            sequences = [action.sequence for action in actions]
+            kind = phase_kind(actions)
+            fallback = summarize_process_segment(dominant_category(actions), actions, bot, model).title
+            if kind == "subtask":
+                title = fallback
+            text = design_text(title or fallback, MAX_PHASE_TITLE) or design_text(fallback, MAX_PHASE_TITLE)
+            text = text or f"Actions {format_ranges(sequences)}"
+            if text in GENERIC_STAGE_TITLES:
+                text = f"{text}: actions {min(sequences)}–{max(sequences)}"
+            for sequence in sequences:
+                owner[sequence] = text
+            phases.append(design_phase_json(text, phase_summary(actions, bot, model), kind, actions, system_by_kind))
+        exceptions = []
+        top_prefixes = [
+            prefix for prefix in prefixes
+            if not any(prefix != other and prefix.startswith(other + ".") for other in prefixes)
+        ]
+        by_hierarchy = {action.hierarchy: action for action in bot.actions}
+        for prefix in top_prefixes:
+            actions = [action for action in bot.actions if is_exception_branch_action(action, [prefix])]
+            guarded = by_hierarchy.get(prefix.rsplit(".", 1)[0]) if "." in prefix else None
+            guarded_title = owner.get(guarded.sequence, "") if guarded else ""
+            title = design_text(f"Handle error: {guarded_title}" if guarded_title else "Handle errors", MAX_PHASE_TITLE)
+            exceptions.append(design_phase_json(title, phase_summary(actions, bot, model), phase_kind(actions),
+                                                actions, system_by_kind))
+        bots.append({"bot": identifier, "phases": phases, "exception": exceptions})
+    raw = {
+        "schema": DESIGN_SCHEMA,
+        "fingerprint": design_fingerprint(model),
+        "bots": bots,
+        "architecture": {"systems": systems, "flows": flows},
+    }
+    design, errors = validate_design(raw, model, origin="deterministic")
+    if design is None:
+        raise MapDesignError(["Deterministic map design failed validation: " + error for error in errors])
+    return design
+
+
+def design_phase_json(title: str, summary: str, kind: str, actions: list[Action],
+                      system_by_kind: dict[str, str]) -> dict[str, Any]:
+    kinds = unique_ordered(kind for action in actions for kind in action_system_kinds(action))
+    sequences = [action.sequence for action in actions]
+    return {
+        "title": title,
+        "summary": summary,
+        "kind": kind,
+        "systems": [system_by_kind[value] for value in kinds],
+        "actions": [[min(sequences), max(sequences)]],
+    }
+
+
+def default_system_name(kind: str, model: ExportModel, actions: list[Action]) -> str:
+    if kind == "database":
+        return "SQL Server database" if any(get_attribute(a.node, "server") is not None for a in actions) else "SQL database"
+    if kind == "spreadsheet":
+        return "Google Sheets" if all(a.package == "GoogleSheets" for a in actions) else "Microsoft Excel"
+    if kind == "desktop-app":
+        names = unique_ordered(
+            desktop_application_for_bot(bot) for bot in model.bots
+            if any("desktop-app" in action_system_kinds(action) for action in bot.actions)
+        )
+        return design_text("; ".join(names), MAX_SYSTEM_NAME) or "Desktop business application"
+    return {
+        "file-store": "Shared drive / file system",
+        "email": "Email / Outlook",
+        "web-app": "Web browser application",
+        "api": "Web services / API",
+        "credential-vault": "AA360 Credential Vault",
+    }[kind]
+
+
+def system_detail(kind: str, actions: list[Action]) -> str:
+    text = ""
+    if kind == "database":
+        operations, tables = database_operations(actions)
+        if operations:
+            text = f"{'/'.join(operations)} on {join_limited(tables, 3) or 'configured tables'}"
+        else:
+            text = "Database session: " + join_limited(command_names(actions), 3)
+    elif kind == "spreadsheet":
+        sheets = spreadsheet_sheets(actions)
+        books = unique_ordered(path_name(typed_scalar(get_attribute(a.node, "filePath"))) for a in actions)
+        parts = [f"Worksheets: {join_limited(sheets, 4)}"] if sheets else []
+        if books:
+            parts.append(f"workbooks: {join_limited(books, 2)}")
+        text = "; ".join(parts) or "Operations: " + join_limited(command_names(actions), 4)
+    elif kind == "file-store":
+        text = "Operations: " + join_limited(command_names(actions), 4)
+    elif kind == "email":
+        subjects = unique_ordered(typed_scalar(get_attribute(a.node, "subject")) for a in actions)
+        text = ("Subjects: " + ", ".join(f'"{s}"' for s in subjects[:3])) if subjects else (
+            "Operations: " + join_limited(command_names(actions), 3))
+    elif kind == "credential-vault":
+        names = unique_ordered(
+            '"' + clean_text(value["credential"].get("name")) + '"'
+            for action in actions for value in iter_dicts(action.node.get("attributes", []))
+            if value.get("type") == "CREDENTIAL" and isinstance(value.get("credential"), dict)
+        )
+        text = "Credentials: " + join_limited(names, 3) if names else "Credential Vault references"
+    elif kind == "desktop-app":
+        text = f"{len(actions)} recorded or desktop UI interaction(s)"
+    else:
+        text = "Operations: " + join_limited(command_names(actions), 4)
+    return design_text(text, MAX_SYSTEM_DETAIL) or f"{len(actions)} action(s) use this system"
+
+
+def iter_dicts(value: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from iter_dicts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from iter_dicts(item)
+
+
+def flow_label(kind: str, actions: list[Action]) -> str:
+    if kind == "database":
+        operations, _ = database_operations(actions)
+        text = f"Runs {'/'.join(operations)} queries" if operations else "Opens and closes database sessions"
+    elif kind == "spreadsheet":
+        verbs = []
+        for command in (action.command.casefold() for action in actions):
+            for terms, verb in (
+                (("open",), "opens"), (("get", "read", "find", "goto", "go"), "reads"),
+                (("set", "insert", "delete", "append", "write", "create", "clear", "paste", "copy", "run", "sort", "filter"), "updates"),
+                (("save",), "saves"), (("close",), "closes"),
+            ):
+                if command.startswith(terms) and verb not in verbs:
+                    verbs.append(verb)
+        verbs = verbs or ["uses"]
+        text = (", ".join(verbs[:-1]) + " and " + verbs[-1] if len(verbs) > 1 else verbs[0]).capitalize() + " workbooks"
+    elif kind == "file-store":
+        text = "File operations: " + join_limited(command_names(actions), 3)
+    elif kind == "email":
+        text = f"Sends {sum('send' in action.command.casefold() for action in actions) or len(actions)} email(s)"
+    elif kind == "desktop-app":
+        text = f"Drives the application UI ({len(actions)} interaction(s))"
+    elif kind == "credential-vault":
+        text = "Retrieves credentials at runtime"
+    else:
+        text = "Calls " + join_limited(command_names(actions), 3)
+    return design_text(text, MAX_FLOW_LABEL) or f"Uses {SYSTEM_KIND_LABELS[kind].lower()}"
+
+
+def validate_design(raw: Any, model: ExportModel, origin: str = "model-authored") -> tuple[MapDesign | None, list[str]]:
+    """Check a map design against source evidence; return (design, []) or (None, errors)."""
+    if not isinstance(raw, dict):
+        return None, ["Map design must be a JSON object."]
+    errors: list[str] = []
+    if raw.get("schema") != DESIGN_SCHEMA:
+        errors.append(f"Map design schema must be {DESIGN_SCHEMA!r}.")
+    if raw.get("fingerprint") != design_fingerprint(model):
+        errors.append("Map design fingerprint does not match this export.")
+    identifiers = bot_identifiers(model)
+    bot_for_id = {identifier: model.bot_by_key[key] for key, identifier in identifiers.items()}
+    kinds_by_bot = {
+        bot.key: {kind for action in bot.actions for kind in action_system_kinds(action)} for bot in model.bots
+    }
+    architecture = raw.get("architecture")
+    if not isinstance(architecture, dict):
+        errors.append("Map design needs an 'architecture' object.")
+        architecture = {}
+    systems: list[SystemSpec] = []
+    by_key: dict[str, SystemSpec] = {}
+    raw_systems = architecture.get("systems")
+    if not isinstance(raw_systems, list):
+        errors.append("architecture.systems must be a list.")
+        raw_systems = []
+    for index, entry in enumerate(raw_systems, 1):
+        key = entry.get("id") if isinstance(entry, dict) else None
+        if not isinstance(key, str) or not re.fullmatch(r"S\d{1,3}", key):
+            errors.append(f"System {index} needs an id such as 'S1'.")
+            continue
+        if key in by_key:
+            errors.append(f"Duplicate system id {key}.")
+            continue
+        kind = entry.get("kind")
+        if kind not in SYSTEM_KIND_LABELS:
+            errors.append(f"System {key} kind must be one of: {', '.join(SYSTEM_KIND_LABELS)}.")
+            continue
+        errors += design_text_errors(entry.get("name"), f"System {key} name", MAX_SYSTEM_NAME)
+        errors += design_text_errors(entry.get("detail"), f"System {key} detail", MAX_SYSTEM_DETAIL)
+        if not any(kind in kinds for kinds in kinds_by_bot.values()):
+            errors.append(f"System {key} ({kind}) has no supporting action evidence in this export.")
+        spec = SystemSpec(key, str(entry.get("name") or "").strip(), kind, str(entry.get("detail") or "").strip())
+        by_key[key] = spec
+        systems.append(spec)
+    evidenced = {kind for kinds in kinds_by_bot.values() for kind in kinds}
+    for kind in sorted(evidenced - {spec.kind for spec in systems}):
+        errors.append(f"Architecture has no system for evidenced kind {kind!r}.")
+    flows: list[SystemFlow] = []
+    raw_flows = architecture.get("flows")
+    if not isinstance(raw_flows, list):
+        errors.append("architecture.flows must be a list.")
+        raw_flows = []
+    seen_flows: set[tuple[str, str]] = set()
+    for index, entry in enumerate(raw_flows, 1):
+        source = entry.get("from") if isinstance(entry, dict) else None
+        target = entry.get("to") if isinstance(entry, dict) else None
+        bot = bot_for_id.get(source) if isinstance(source, str) else None
+        spec = by_key.get(target) if isinstance(target, str) else None
+        if bot is None or spec is None:
+            errors.append(f"Flow {index} must link a bot id (for example B01) to a defined system id.")
+            continue
+        if (source, target) in seen_flows:
+            errors.append(f"Duplicate flow {source} -> {target}.")
+            continue
+        seen_flows.add((source, target))
+        errors += design_text_errors(entry.get("label"), f"Flow {source} -> {target} label", MAX_FLOW_LABEL)
+        if spec.kind not in kinds_by_bot[bot.key]:
+            errors.append(f"Flow {source} -> {target}: {bot.name} has no {spec.kind} actions.")
+        flows.append(SystemFlow(bot.key, target, str(entry.get("label") or "").strip()))
+    for identifier, bot in bot_for_id.items():
+        for kind in sorted(kinds_by_bot[bot.key]):
+            if not any(flow.bot == bot.key and by_key[flow.system].kind == kind for flow in flows):
+                errors.append(f"No architecture flow from {identifier} to a {kind} system.")
+
+    phases_by_bot: dict[str, list[Phase]] = {}
+    raw_bots = raw.get("bots")
+    if not isinstance(raw_bots, list):
+        errors.append("Map design 'bots' must be a list.")
+        raw_bots = []
+    for entry in raw_bots:
+        identifier = entry.get("bot") if isinstance(entry, dict) else None
+        if identifier not in bot_for_id:
+            errors.append("Each map design bot entry needs a known bot id (for example B01).")
+            continue
+        bot = bot_for_id[identifier]
+        if bot.key in phases_by_bot:
+            errors.append(f"Map design lists bot {identifier} more than once.")
+            continue
+        phases_by_bot[bot.key] = design_bot_phases(entry, bot, identifier, by_key, errors)
+    for identifier, bot in bot_for_id.items():
+        if bot.key not in phases_by_bot:
+            errors.append(f"Map design omits bot {identifier} ({bot.name}).")
+    if errors:
+        return None, errors
+    return MapDesign(origin, phases_by_bot, systems, flows), []
+
+
+def design_bot_phases(entry: dict[str, Any], bot: Bot, identifier: str,
+                      systems: dict[str, SystemSpec], errors: list[str]) -> list[Phase]:
+    prefixes = exception_branch_prefixes(bot)
+    catch = {action.sequence for action in bot.actions if is_exception_branch_action(action, prefixes)}
+    total = len(bot.actions)
+    phases: list[Phase] = []
+    for section, exception in (("phases", False), ("exception", True)):
+        items = entry.get(section, [])
+        if not isinstance(items, list):
+            errors.append(f"{identifier} '{section}' must be a list.")
+            items = []
+        previous = 0
+        for index, item in enumerate(items, 1):
+            label = f"{identifier} {'Catch phase E' if exception else 'phase '}{index}"
+            if not isinstance(item, dict):
+                errors.append(f"{label} must be an object.")
+                continue
+            spans = item.get("actions")
+            if not isinstance(spans, list) or not spans:
+                errors.append(f"{label} needs 'actions' as a list of [start, end] ranges.")
+                continue
+            span_set: set[int] = set()
+            for span in spans:
+                if not (
+                    isinstance(span, list) and len(span) == 2
+                    and all(isinstance(value, int) and not isinstance(value, bool) for value in span)
+                    and 1 <= span[0] <= span[1] <= total
+                ):
+                    errors.append(f"{label} has invalid action range {span!r}; use [start, end] within 1-{total}.")
+                    continue
+                span_set.update(range(span[0], span[1] + 1))
+            owned = tuple(sorted(sequence for sequence in span_set if (sequence in catch) == exception))
+            if not owned:
+                errors.append(f"{label} owns no {'Catch' if exception else 'non-Catch'} actions.")
+                continue
+            if owned[0] <= previous:
+                errors.append(f"{label} overlaps an earlier phase or is out of source order (starts at action {owned[0]}).")
+            previous = max(previous, owned[-1])
+            errors += design_text_errors(item.get("title"), f"{label} title", MAX_PHASE_TITLE, title=True)
+            errors += design_text_errors(item.get("summary"), f"{label} summary", MAX_PHASE_SUMMARY)
+            actions = [bot.actions[sequence - 1] for sequence in owned]
+            kind = item.get("kind", "process")
+            evidence = {
+                "decision": ("an If action", lambda action: action.package == "If"),
+                "loop": ("a Loop action", lambda action: action.package == "Loop"),
+                "subtask": ("a TaskBot run action", lambda action: action_category(action) == "subtask"),
+            }
+            if kind not in PHASE_KINDS:
+                errors.append(f"{label} kind must be one of: {', '.join(PHASE_KINDS)}.")
+                kind = "process"
+            elif kind in evidence and not any(evidence[kind][1](action) for action in actions):
+                errors.append(f"{label} kind '{kind}' requires {evidence[kind][0]} in the phase.")
+            system_ids = item.get("systems", [])
+            if not isinstance(system_ids, list) or not all(isinstance(value, str) for value in system_ids):
+                errors.append(f"{label} 'systems' must be a list of system ids.")
+                system_ids = []
+            evidenced = {value for action in actions for value in action_system_kinds(action)}
+            required = {value for action in actions if action.enabled for value in action_system_kinds(action)}
+            listed: set[str] = set()
+            valid_ids: list[str] = []
+            for system_id in dict.fromkeys(system_ids):
+                spec = systems.get(system_id)
+                if spec is None:
+                    errors.append(f"{label} references unknown system {system_id!r}.")
+                    continue
+                if spec.kind not in evidenced:
+                    errors.append(f"{label} lists {system_id} ({spec.kind}) but its actions do not use that system.")
+                listed.add(spec.kind)
+                valid_ids.append(system_id)
+            for missing in sorted(required - listed - {"credential-vault"}):
+                sequences = [a.sequence for a in actions if a.enabled and missing in action_system_kinds(a)]
+                errors.append(f"{label} omits its {missing} system (actions {format_ranges(sequences)}).")
+            phases.append(Phase(
+                f"{identifier}:{'catch' if exception else 'phase'}:{index}",
+                f"E{index}" if exception else str(index),
+                str(item.get("title") or "").strip(),
+                str(item.get("summary") or "").strip(),
+                tuple(valid_ids), owned, kind, exception,
             ))
-        return result
+        expected = {action.sequence for action in bot.actions if (action.sequence in catch) == exception}
+        covered = Counter(sequence for phase in phases if phase.exception == exception for sequence in phase.sequences)
+        duplicates = [sequence for sequence, count in covered.items() if count > 1]
+        missing = expected - set(covered)
+        noun = "Catch" if exception else "normal"
+        if duplicates:
+            errors.append(f"{identifier} actions {format_ranges(duplicates)} are owned by more than one {noun} phase.")
+        if missing:
+            errors.append(f"{identifier} actions {format_ranges(missing)} are not owned by any {noun} phase.")
+    return phases
 
-    return workflow_map_pages(
+
+def design_to_json(design: MapDesign, model: ExportModel) -> dict[str, Any]:
+    identifiers = bot_identifiers(model)
+
+    def phase(item: Phase) -> dict[str, Any]:
+        return {"title": item.title, "summary": item.summary, "kind": item.kind,
+                "systems": list(item.systems), "actions": sequence_ranges(item.sequences)}
+
+    return {
+        "schema": DESIGN_SCHEMA,
+        "fingerprint": design_fingerprint(model),
+        "bots": [
+            {
+                "bot": identifier,
+                "phases": [phase(item) for item in design.phases[key] if not item.exception],
+                "exception": [phase(item) for item in design.phases[key] if item.exception],
+            }
+            for key, identifier in identifiers.items()
+        ],
+        "architecture": {
+            "systems": [{"id": s.key, "name": s.name, "kind": s.kind, "detail": s.detail} for s in design.systems],
+            "flows": [{"from": identifiers[f.bot], "to": f.system, "label": f.label} for f in design.flows],
+        },
+    }
+
+
+def strict_design_text(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: strict_bundle_value("detail", item) if key in {"title", "summary", "detail", "name", "label"}
+            and isinstance(item, str) else strict_design_text(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [strict_design_text(item) for item in value]
+    return value
+
+
+def design_paths(output: Path, model: ExportModel) -> tuple[Path, Path]:
+    slug = process_slug(model)
+    return output.with_name(f"{slug}_Map_Design_Brief.json"), output.with_name(f"{slug}_Map_Design.json")
+
+
+def write_design_brief(model: ExportModel, brief: Path, design_path: Path) -> None:
+    """Strictly redacted evidence a chat model needs to author a map design."""
+    identifiers = bot_identifiers(model)
+    candidate = design_to_json(deterministic_design(model), model)
+    bots = []
+    for key, identifier in identifiers.items():
+        bot = model.bot_by_key[key]
+        prefixes = exception_branch_prefixes(bot)
+        outline = []
+        for action in bot.actions:
+            flags = ("C" if is_exception_branch_action(action, prefixes) else "") + ("D" if not action.enabled else "")
+            configs = "; ".join(f"{name}={strict_bundle_value(name, value)}" for name, value in compact_configs(action.node))
+            configs = configs if len(configs) <= 180 else configs[:179] + "…"
+            title = strict_bundle_value("title", str(sanitize(action_title(action))))
+            outline.append(f"{action.sequence}|{action.depth}|{action.package}.{action.command}|{flags}|{title}|{configs}")
+        evidence: dict[str, list[int]] = defaultdict(list)
+        for action in bot.actions:
+            for kind in action_system_kinds(action):
+                evidence[kind].append(action.sequence)
+        bots.append({
+            "bot": identifier,
+            "name": strict_bundle_value("detail", str(sanitize(bot.name))),
+            "role": bot_role(bot, model),
+            "purpose": strict_bundle_value("detail", str(sanitize(bot_purpose(bot, model)))),
+            "action_count": len(bot.actions),
+            "catch_actions": sequence_ranges(
+                action.sequence for action in bot.actions if is_exception_branch_action(action, prefixes)
+            ),
+            "system_evidence": {kind: sequence_ranges(values) for kind, values in evidence.items()},
+            "outline_format": "sequence|depth|package.command|flags (C=Catch, D=disabled)|title|configuration",
+            "outline": outline,
+        })
+    payload = {
+        "schema": DESIGN_BRIEF_SCHEMA,
+        "parser_version": PARSER_VERSION,
+        "design_schema": DESIGN_SCHEMA,
+        "fingerprint": design_fingerprint(model),
+        "design_file": design_path.name,
+        "process": strict_bundle_value("detail", str(sanitize(business_process_name(model)))),
+        "instructions": [
+            f"Write {design_path.name} beside this brief: JSON with schema {DESIGN_SCHEMA!r}, this fingerprint, "
+            "and the same structure as candidate_design. Improve the candidate; do not copy redaction placeholders.",
+            "Group each bot's actions into business phases in source order (typically 5-12 per bot). "
+            "'actions' lists inclusive [start, end] ranges: normal phases own the non-Catch actions in their ranges, "
+            "'exception' phases own Catch (C) actions. Every action must be owned exactly once.",
+            f"Titles: business verb phrases, at most {MAX_PHASE_TITLE} characters. Summaries: what the phase does "
+            f"with which data, at most {MAX_PHASE_SUMMARY} characters. Use only evidence in the outline; "
+            "invent no systems, decisions, steps or outcomes. No HTML or redaction placeholders.",
+            "kind: 'decision' needs an If action in the phase, 'loop' a Loop, 'subtask' a TaskBot run; otherwise 'process'.",
+            "systems: list every system whose kind is used by the phase's enabled actions (credential-vault optional); "
+            "list no system the phase's actions do not use. Use system_evidence to check.",
+            f"architecture.systems: at least one system per evidenced kind (id S1.., name <= {MAX_SYSTEM_NAME}, "
+            f"detail <= {MAX_SYSTEM_DETAIL}). architecture.flows: one flow per bot and evidenced kind "
+            f"(label <= {MAX_FLOW_LABEL}, describing evidenced operations).",
+        ],
+        "phase_kinds": list(PHASE_KINDS),
+        "system_kinds": SYSTEM_KIND_LABELS,
+        "relationships": [
+            {"source": identifiers[edge.source], "relationship": edge.kind, "target": identifiers[edge.target]}
+            for edge in model.task_edges
+        ],
+        "bots": bots,
+        "candidate_design": strict_design_text(candidate),
+    }
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def load_map_design(model: ExportModel, path: Path | None) -> tuple[MapDesign, str]:
+    """Use a validated model-authored design when present; otherwise the deterministic design."""
+    if path is None or not path.is_file():
+        return deterministic_design(model), "deterministic"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise MapDesignError([f"Map design {path.name} is not readable JSON: {exc}"]) from exc
+    if isinstance(raw, dict) and raw.get("fingerprint") != design_fingerprint(model):
+        return deterministic_design(model), f"deterministic ({path.name} ignored: it was written for a different export)"
+    design, errors = validate_design(raw, model)
+    if design is None:
+        raise MapDesignError([f"Map design {path.name}: {error}" for error in errors])
+    errors = load_design_diagrams(raw, model, design, path.parent)
+    if errors:
+        raise MapDesignError([f"Map design {path.name}: {error}" for error in errors])
+    drawn = sum(len(pages) for pages in design.diagrams.values())
+    return design, "model-authored (validated)" + (f", {drawn} model-drawn SVG diagram page(s)" if drawn else "")
+
+
+def diagram_text_errors(text: str, label: str) -> list[str]:
+    if has_html_markup(text):
+        return [f"{label} contains HTML markup."]
+    if "REDACTED" in text.upper():
+        return [f"{label} contains a redaction placeholder."]
+    if str(sanitize(text)) != text:
+        return [f"{label} contains secret-like or unsupported text: {text[:40]!r}."]
+    return []
+
+
+def compact_key_text(value: str) -> str:
+    return re.sub(r"[\s\u00ad-]+", "", value).casefold()
+
+
+def load_design_diagrams(raw: dict[str, Any], model: ExportModel, design: MapDesign, folder: Path) -> list[str]:
+    """Validate, coverage-check and rasterize the SVG pages a model drew for this design."""
+    entries = raw.get("diagrams", [])
+    if not isinstance(entries, list):
+        return ["'diagrams' must be a list of {scope, bot, file} entries."]
+    identifiers = bot_identifiers(model)
+    key_for_id = {identifier: key for key, identifier in identifiers.items()}
+    errors: list[str] = []
+    by_scope: dict[str, list[tuple[str, bytes, Any]]] = defaultdict(list)
+    for index, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict) or entry.get("scope") not in {"architecture", "process"}:
+            errors.append(f"Diagram {index} needs scope 'architecture' or 'process'.")
+            continue
+        name = entry.get("file")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,120}\.svg", name) or ".." in name:
+            errors.append(f"Diagram {index} 'file' must be a plain .svg file name beside the design file.")
+            continue
+        if entry["scope"] == "process":
+            bot_id = entry.get("bot")
+            if bot_id not in key_for_id:
+                errors.append(f"Diagram {name} needs a known 'bot' id for a process diagram.")
+                continue
+            scope = f"workflow:{key_for_id[bot_id]}"
+        else:
+            scope = "system-architecture"
+        path = folder / name
+        if not path.is_file():
+            errors.append(f"Diagram file {name} was not found beside the design file.")
+            continue
+        data = path.read_bytes()
+        inspection, problems = inspect_svg(data)
+        if inspection is None:
+            errors += [f"{name}: {problem}" for problem in problems]
+            continue
+        for text in inspection.texts:
+            errors += diagram_text_errors(text, name)
+        by_scope[scope].append((name, data, inspection))
+    systems = {spec.key: spec for spec in design.systems}
+    for scope, pages in by_scope.items():
+        found = Counter(key for _, _, inspection in pages for key in inspection.keys)
+        key_text = {key: text for _, _, inspection in pages for key, text in inspection.key_text.items()}
+        if scope == "system-architecture":
+            expected: dict[str, str] = {identifier: str(sanitize(model.bot_by_key[key].name))
+                                        for key, identifier in identifiers.items()}
+            expected.update({key: spec.name for key, spec in systems.items()})
+            label = "Architecture diagram"
+        else:
+            bot_key = scope.split(":", 1)[1]
+            expected = {phase.key: phase.title for phase in design.phases[bot_key]}
+            label = f"Process diagram for {identifiers[bot_key]}"
+        for key, title in expected.items():
+            if found[key] != 1:
+                errors.append(f"{label} must tag {key!r} exactly once with data-sherlock (found {found[key]}).")
+            elif compact_key_text(title) not in compact_key_text(key_text.get(key, "")):
+                errors.append(f"{label}: the element tagged {key!r} must show its title {title!r}.")
+        for key in sorted(set(found) - set(expected)):
+            errors.append(f"{label} tags unknown key {key!r}.")
+    if errors:
+        return errors
+    for scope, pages in by_scope.items():
+        rendered = []
+        for name, data, inspection in pages:
+            try:
+                png = rasterize_svg(data, inspection.width, inspection.height)
+            except RuntimeError as exc:
+                return [f"{name}: {exc}"]
+            rendered.append(DiagramPage(name, png, inspection))
+        design.diagrams[scope] = rendered
+    return []
+
+
+def phase_metadata(phase: Phase, bot: Bot) -> str:
+    actions = [bot.actions[sequence - 1] for sequence in phase.sequences]
+    first, last = phase.sequences[0], phase.sequences[-1]
+    parts = [f"Action {first}" if first == last else f"Actions {first}–{last}"]
+    loops = sum(action.package == "Loop" for action in actions)
+    decisions = sum(action.package == "If" and action.command.casefold() == "if" for action in actions)
+    disabled = sum(not action.enabled for action in actions)
+    if decisions:
+        parts.append(f"{decisions} decision{'s' if decisions > 1 else ''}")
+    if loops:
+        parts.append(f"{loops} loop{'s' if loops > 1 else ''}")
+    if disabled:
+        parts.append(f"{disabled} disabled")
+    return " | ".join(parts)
+
+
+def phase_flow_pages(bot: Bot, model: ExportModel, design: MapDesign) -> list[MapPage]:
+    identifier = bot_identifiers(model)[bot.key]
+    systems = {spec.key: spec for spec in design.systems}
+
+    def steps(exception: bool) -> list[FlowStep]:
+        return [
+            FlowStep(
+                phase.key, phase.label, phase.title, phase.summary,
+                tuple((systems[key].name, systems[key].kind) for key in phase.systems),
+                phase_metadata(phase, bot), phase.kind,
+            )
+            for phase in design.phases[bot.key] if phase.exception == exception
+        ]
+
+    return process_flow_pages(
         f"{identifier} | {str(sanitize(bot.name))}",
-        str(sanitize(
-            f"{business_process_name(model)} | {bot_role(bot, model)}\n"
-            f"{bot_purpose(bot, model)}\n"
-            "Source order only; If/Else and Loop contexts are not unconditional runtime flow."
-        )),
-        items(False),
-        exception_items=items(True),
+        str(sanitize(f"{business_process_name(model)} | {bot_role(bot, model)}")),
+        steps(False),
+        exception_steps=steps(True),
+    )
+
+
+def process_pages(bot: Bot, model: ExportModel, design: MapDesign) -> list[MapPage]:
+    drawn = design.pages(f"workflow:{bot.key}", f"{bot_identifiers(model)[bot.key]} process map")
+    return drawn or phase_flow_pages(bot, model, design)
+
+
+def solution_architecture_pages(model: ExportModel, design: MapDesign) -> list[MapPage]:
+    identifiers = bot_identifiers(model)
+    bots = [
+        PlatformBot(identifier, str(sanitize(model.bot_by_key[key].name)), bot_role(model.bot_by_key[key], model),
+                    str(sanitize(bot_purpose(model.bot_by_key[key], model))))
+        for key, identifier in identifiers.items()
+    ]
+    nodes = []
+    for spec in design.systems:
+        flows = [flow for flow in design.flows if flow.system == spec.key]
+        count = sum(
+            spec.kind in action_system_kinds(action) for bot in model.bots for action in bot.actions
+        )
+        nodes.append(SystemNode(
+            spec.key, spec.name, spec.kind, spec.detail,
+            "; ".join(f"{identifiers[flow.bot]}: {flow.label}" for flow in flows),
+            f"{count} action{'s' if count != 1 else ''}",
+        ))
+    return system_architecture_pages(
+        str(sanitize(business_process_name(model))) + " | Solution architecture",
+        "Automation Anywhere 360 bots and the systems their actions use",
+        bots, nodes,
     )
 
 
@@ -2508,12 +3478,14 @@ def orchestration_pages(model: ExportModel) -> list[MapPage]:
     )
 
 
-def add_map_pages(document: Any, pages: list[MapPage], scope: str) -> None:
+def add_map_pages(document: Any, pages: list[MapPage], scope: str, label: str = "Process map",
+                  *, break_first: bool = True) -> None:
     for index, page in enumerate(pages, 1):
         if page.width != PAGE_WIDTH or page.height > MAX_PAGE_HEIGHT or page.minimum_font_size < MIN_FONT_SIZE:
             raise ValueError(f"Process map {scope} is outside readable page bounds.")
-        heading = document.add_heading(f"Process map | {index} of {len(pages)}", level=2)
-        heading.paragraph_format.page_break_before = True
+        heading = document.add_heading(f"{label} | {index} of {len(pages)}", level=2)
+        heading.paragraph_format.page_break_before = break_first or index > 1
+        heading.paragraph_format.keep_with_next = True
         paragraph = document.add_paragraph()
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         paragraph.paragraph_format.space_after = Pt(0)
@@ -2533,14 +3505,20 @@ def require_report_level(report_level: str) -> None:
         raise ValueError(f"Unknown report level {report_level!r}; choose high-level or detailed.")
 
 
-def write_document(model: ExportModel, output: Path, report_level: str = "detailed") -> None:
+def write_document(model: ExportModel, output: Path, report_level: str = "detailed",
+                   design: MapDesign | None = None) -> int:
+    """Write the report and return the number of embedded map pages."""
     require_report_level(report_level)
     detailed = report_level == "detailed"
+    design = design or deterministic_design(model)
     document = Document()
     document.core_properties.title = f"AA360 {'Detailed' if detailed else 'High-level'} Process Documentation"
     document.core_properties.subject = "Multi-bot Automation Anywhere 360 process documentation"
     document.core_properties.author = "Generated from AA360 export"
-    document.core_properties.keywords = f"sherlock;report-level={report_level};version={PARSER_VERSION}"
+    document.core_properties.keywords = (
+        f"sherlock;report-level={report_level};version={PARSER_VERSION};map-design={design.origin};"
+        f"diagrams={'model-svg' if design.diagrams else 'sherlock'}"
+    )
 
     section = document.sections[0]
     section.page_width, section.page_height = Mm(210), Mm(297)
@@ -2619,25 +3597,37 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
         "Calls means an action reference; Depends on means a manifest dependency, not execution order."
     )
 
-    document.add_heading("3. End-to-End Process Map", level=1)
+    document.add_heading("3. Solution Architecture", level=1).paragraph_format.page_break_before = True
     document.add_paragraph(
-        "The architecture map uses bounded caller/subtask sheets. Repeated bot IDs are references to the same component, "
-        "not duplicate bots. Each included relationship is shown once."
-        if len(model.bots) > 1 else
-        "Stages follow source order. If/Else and Loop evidence identifies conditional or repeated work; "
-        "arrows do not imply that every branch executes. Catch evidence is separate."
+        "Automation Anywhere 360 bots and the external systems their actions use. Every system and connection "
+        "is evidenced by included actions; labels summarise operations, not runtime order or frequency."
     )
-    add_map_pages(
-        document,
-        orchestration_pages(model) if len(model.bots) > 1 else bot_workflow_pages(model.bots[0], model),
-        "architecture" if len(model.bots) > 1 else f"workflow:{model.bots[0].key}",
+    architecture = design.pages("system-architecture", "Solution architecture")
+    add_map_pages(document, architecture or solution_architecture_pages(model, design), "system-architecture",
+                  "System architecture", break_first=False)
+    if len(model.bots) > 1:
+        document.add_paragraph(
+            "Bot relationships use bounded caller/subtask sheets. Repeated bot IDs are references to the same "
+            "component, not duplicate bots. Each included relationship is shown once."
+        )
+        add_map_pages(document, orchestration_pages(model), "architecture", "Bot relationships")
+
+    document.add_heading("4. End-to-End Process Map", level=1).paragraph_format.page_break_before = True
+    document.add_paragraph(
+        "Each numbered card is a business phase in source order, with the systems it uses and the source actions "
+        "it covers. Decision and loop badges mark phases containing If/Else or Loop logic; they do not imply that "
+        "every branch executes. Red Catch cards run only when an error is raised."
     )
+    flow_bots = [model.bot_by_key[key] for key in model.entries] or model.bots[:1]
+    for position, bot in enumerate(flow_bots):
+        add_map_pages(document, process_pages(bot, model, design), f"workflow:{bot.key}",
+                      f"Process flow | {bot_identifiers(model)[bot.key]}", break_first=position > 0)
     if not detailed:
         output.parent.mkdir(parents=True, exist_ok=True)
         document.save(output)
-        return
+        return len(document.inline_shapes)
 
-    document.add_heading("4. Resource Dependencies", level=1).paragraph_format.page_break_before = True
+    document.add_heading("5. Resource Dependencies", level=1).paragraph_format.page_break_before = True
     for bot in model.bots:
         resources = [
             resource for resource in model.resources
@@ -2657,18 +3647,31 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
         f"Coverage: {len(model.bots)} task bot(s), {total_actions} action(s), "
         f"{len(model.task_edges)} task relationship(s), and {len(model.resources)} resource dependency record(s)."
     )
-    document.add_heading("5. Action Steps", level=1)
+    document.add_heading("6. Action Steps", level=1)
     document.add_paragraph(
-        "Actions are listed in serialized execution-tree order. Indentation represents child actions, loops, decisions, "
-        "Catch branches, and Else branches. Every configured attribute and result mapping is included."
+        "Actions are listed in serialized execution-tree order and grouped under the process-map phases. "
+        "Indentation represents child actions, loops, decisions, Catch branches, and Else branches. "
+        "Every configured attribute and result mapping is included."
     )
     for bot_index, bot in enumerate(model.bots, start=1):
-        document.add_heading(f"5.{bot_index} {str(sanitize(bot.name))}", level=2)
+        document.add_heading(f"6.{bot_index} {str(sanitize(bot.name))}", level=2)
         document.add_paragraph(f"Repository path: {str(sanitize(display_path(bot.repo_path)))}")
-        if len(model.bots) > 1:
-            add_map_pages(document, bot_workflow_pages(bot, model), f"workflow:{bot.key}")
-        document.add_heading(f"Action configuration | {str(sanitize(bot.name))}", level=3)
+        if bot not in flow_bots:
+            add_map_pages(document, process_pages(bot, model, design), f"workflow:{bot.key}",
+                          f"Process flow | {bot_identifiers(model)[bot.key]}")
+        owner = {sequence: phase for phase in design.phases[bot.key] for sequence in phase.sequences}
+        current: Phase | None = None
+        started: set[str] = set()
         for action in bot.actions:
+            phase = owner.get(action.sequence)
+            if phase is not None and phase is not current:
+                name = f"Catch {phase.label}" if phase.exception else f"Phase {phase.label}"
+                if phase.key in started:
+                    name += " (continued)"
+                span = phase_metadata(phase, bot).split(" | ")[0].lower()
+                document.add_heading(f"{name} | {phase.title} | {span}", level=3)
+                started.add(phase.key)
+                current = phase
             paragraph = document.add_paragraph(style="AA360 Action")
             paragraph.paragraph_format.left_indent = Inches(0.05 + min(action.depth, 6) * 0.22)
             paragraph.paragraph_format.right_indent = Inches(0.03)
@@ -2700,13 +3703,22 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
         if bot_index < len(model.bots):
             document.add_page_break()
 
-    document.add_heading("6. Documentation Notes", level=1)
+    document.add_heading("7. Documentation Notes", level=1)
     digest = hashlib.sha256()
     for bot in model.bots:
         digest.update(bot.definition_bytes())
+    design_note = (
+        "a model-authored design, validated by Sherlock against the source actions"
+        if design.origin == "model-authored" else "Sherlock's deterministic design from explicit Step titles, "
+        "stage assignments, subtask calls and system evidence"
+    )
+    if design.diagrams:
+        design_note += ("; the diagrams were drawn by the model as static SVG, checked by Sherlock for safety, "
+                        "legibility and phase/system coverage, then rendered")
     notes = [
         "Package and variable inventories are intentionally omitted because usage is shown directly in the action rows.",
-        "Process maps retain included source order, application context, action coverage and evidenced branch/loop contexts. Repeated operations alone do not prove a conditional path.",
+        f"Process phases and the solution architecture use {design_note}. Every action belongs to exactly one phase; "
+        "each system, decision, loop and subtask badge is backed by included actions.",
         "Credential Vault references are retained as metadata; literal secret-like values are redacted.",
         "Recorder actions show readable control, selector, action, input, timing, and screen-region details; encoded UI-object blobs and screenshot metadata are intentionally omitted.",
         "HTML-formatted messages are converted to readable plain text while preserving their content.",
@@ -2726,10 +3738,13 @@ def write_document(model: ExportModel, output: Path, report_level: str = "detail
         document.add_paragraph(note, style="List Bullet")
     output.parent.mkdir(parents=True, exist_ok=True)
     document.save(output)
+    return len(document.inline_shapes)
 
 
-def validate_document(model: ExportModel, output: Path, report_level: str = "detailed") -> list[str]:
+def validate_document(model: ExportModel, output: Path, report_level: str = "detailed",
+                      design: MapDesign | None = None) -> list[str]:
     require_report_level(report_level)
+    design = design or deterministic_design(model)
     errors: list[str] = []
     document = Document(output)
     rows = [paragraph for paragraph in document.paragraphs if paragraph.style.name == "AA360 Action"]
@@ -2754,6 +3769,8 @@ def validate_document(model: ExportModel, output: Path, report_level: str = "det
     text = "\n".join(paragraph.text for paragraph in document.paragraphs)
     if f"report-level={report_level}" not in document.core_properties.keywords:
         errors.append("Document report-level metadata does not match the requested mode.")
+    if f"map-design={design.origin}" not in document.core_properties.keywords:
+        errors.append("Document map-design metadata does not match the design used.")
     if report_level == "high-level":
         for heading in ("Resource Dependencies", "Action Steps", "Documentation Notes"):
             if any(heading in paragraph.text for paragraph in document.paragraphs if paragraph.style.name.startswith("Heading")):
@@ -2788,6 +3805,9 @@ def validate_document(model: ExportModel, output: Path, report_level: str = "det
                 effective_points = minimum_font * 72 * (shape.width / Inches(1)) / image.width
                 if effective_points < 8.7:
                     errors.append("Embedded map font is below 8.7 pt after Word scaling.")
+    system_items = {item for page in scopes.get("system-architecture", []) for item in page.get("items", [])}
+    if not scopes.get("system-architecture") or not {spec.key for spec in design.systems} <= system_items:
+        errors.append("Solution architecture does not show every evidenced system.")
     if len(model.bots) > 1:
         pages = scopes.get("architecture", [])
         if {item for page in pages for item in page.get("items", [])} != set(bot_identifiers(model).values()):
@@ -2799,35 +3819,18 @@ def validate_document(model: ExportModel, output: Path, report_level: str = "det
     for bot in model.bots:
         if str(sanitize(bot.name)) not in text:
             errors.append(f"Missing bot section: {bot.name}")
-        normal_stages = build_detailed_process_stages(bot, model)
-        catch_stages = build_detailed_process_stages(bot, model, exception=True)
-        stages = normal_stages + catch_stages
-        if Counter(sequence for stage in stages for sequence in stage.action_sequences) != Counter(action.sequence for action in bot.actions):
-            errors.append(f"Process stages do not cover each source action exactly once for {bot.name}.")
-        if report_level == "detailed" or len(model.bots) == 1:
+        phases = design.phases.get(bot.key, [])
+        if Counter(sequence for phase in phases for sequence in phase.sequences) != Counter(action.sequence for action in bot.actions):
+            errors.append(f"Process phases do not cover each source action exactly once for {bot.name}.")
+        if report_level == "detailed" or bot.key in model.entries or len(model.bots) == 1:
             pages = scopes.get(f"workflow:{bot.key}", [])
-            identifier = bot_identifiers(model)[bot.key]
-            expected_items = [
-                f"{identifier}:{kind}:{index}"
-                for kind, selected in (("stage", normal_stages), ("catch", catch_stages))
-                for index in range(1, len(selected) + 1)
-            ]
-            if not pages or Counter(item for page in pages for item in page.get("items", [])) != Counter(expected_items):
-                errors.append(f"Workflow maps do not cover every stage exactly once for {bot.name}.")
-        generic_titles = {
-            "Execute business rules",
-            "Initialise runtime values",
-            "Read or update database",
-            "Send notifications",
-            "Handle exceptions",
-        }
-        for stage in stages:
-            if stage.title in generic_titles:
-                errors.append(f"Process map for {bot.name} contains a generic stage: {stage.title}")
-            if "0 recorded UI interaction" in stage.detail:
-                errors.append(f"Process map for {bot.name} contains an empty UI stage: {stage.title}")
-            if not stage.application or not stage.detail:
-                errors.append(f"Process map for {bot.name} has incomplete stage context: {stage.title}")
+            if not pages or Counter(item for page in pages for item in page.get("items", [])) != Counter(phase.key for phase in phases):
+                errors.append(f"Process maps do not show every phase exactly once for {bot.name}.")
+        for phase in phases:
+            if phase.title in GENERIC_STAGE_TITLES:
+                errors.append(f"Process map for {bot.name} contains a generic phase: {phase.title}")
+            if not phase.summary:
+                errors.append(f"Process map for {bot.name} has an empty phase summary: {phase.title}")
     for resource in model.resources:
         if resource.kind == "Unresolved task/subtask reference" and str(sanitize(display_path(resource.target))) not in text:
             errors.append("Document omits an unresolved task/subtask reference.")
@@ -2849,7 +3852,7 @@ def default_output(source: Path) -> Path:
 
 def documentation_output(model: ExportModel, output_dir: Path, report_level: str) -> Path:
     """Dated, versioned, mode-specific report path inside a process-specific folder."""
-    process = re.sub(r"[^A-Za-z0-9._-]+", "_", str(sanitize(business_process_name(model)))).strip("._") or "AA360_Export"
+    process = process_slug(model)
     suffix = "High_Level" if report_level == "high-level" else "Detailed"
     filename = f"{process}_AA360_Documentation_{model.generated_at:%Y%m%d}_v{PARSER_VERSION}_{suffix}.docx"
     return output_dir / f"{process}_Documentation" / filename
@@ -2884,6 +3887,10 @@ def parse_args() -> argparse.Namespace:
         help="Evidence-bundle redaction profile (default: strict)",
     )
     parser.add_argument("--bundle-only", action="store_true", help="Create the evidence bundle without generating DOCX")
+    parser.add_argument(
+        "--design-brief", action="store_true",
+        help="Write a strictly redacted map-design brief for a chat model instead of a report",
+    )
     return parser.parse_args()
 
 
@@ -2912,8 +3919,21 @@ def main() -> int:
             if not args.bundle_only:
                 if output is None:
                     output = documentation_output(model, args.output_dir.expanduser().resolve(), args.report_level)
-                write_document(model, output, args.report_level)
-                errors = validate_document(model, output, args.report_level)
+                brief_path, design_path = design_paths(output, model)
+                if args.design_brief:
+                    write_design_brief(model, brief_path, design_path)
+                    print(f"Design brief: {brief_path} ({brief_path.stat().st_size:,} bytes, strict redaction)")
+                    print(f"Map design target: {design_path}")
+                    print(f"Design fingerprint: {design_fingerprint(model)}")
+                    return 0
+                try:
+                    design, design_origin = load_map_design(model, design_path)
+                except MapDesignError as exc:
+                    for error in exc.errors:
+                        print(f"ERROR: {error}", file=sys.stderr)
+                    return 1
+                map_pages = write_document(model, output, args.report_level, design)
+                errors = validate_document(model, output, args.report_level, design)
                 if errors:
                     for error in errors:
                         print(f"ERROR: {error}", file=sys.stderr)
@@ -2930,7 +3950,11 @@ def main() -> int:
                 print(f"Report level: {args.report_level}")
                 print(f"Action rows rendered: {len(actions) if args.report_level == 'detailed' else 0}")
                 print(f"Recorder rows rendered: {sum(action.package == 'Recorder' for action in actions) if args.report_level == 'detailed' else 0}")
-            print(f"Source process stages: {sum(len(build_detailed_process_stages(bot, model, exception=exception)) for bot in model.bots for exception in (False, True))}")
+                phases = [phase for bot_phases in design.phases.values() for phase in bot_phases]
+                print(f"Map design: {design_origin}")
+                print(f"Process phases: {sum(not p.exception for p in phases)} normal, {sum(p.exception for p in phases)} Catch")
+                print(f"Systems: {len(design.systems)} ({', '.join(spec.name for spec in design.systems)})")
+                print(f"Map pages: {map_pages}")
             unresolved = [resource for resource in model.resources if resource.kind == "Unresolved task/subtask reference"]
             print(f"Unresolved task references: {len(unresolved)}")
             for resource in unresolved:

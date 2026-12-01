@@ -12,7 +12,11 @@ flowchart TB
     C --> D[Full bot, action and resource dependency model]
     K --> D
     D --> E[Evidence-based business and application overview]
-    E --> F[Caller-scoped atlas or single-bot workflow map]
+    D --> X[Strictly redacted design brief]
+    X --> Y[Chat model writes phase/system design and SVG diagrams]
+    Y --> Z[Evidence, SVG safety and legibility checks; headless-browser rendering]
+    Z --> F
+    E --> F[Solution architecture, phase process maps and caller atlas]
     F --> R{Explicit report level}
     R -->|high-level| Q[Overview, maps, subtasks and unresolved warnings only]
     R -->|detailed| G[Same overview plus resources, per-bot stage maps, all actions and notes]
@@ -27,7 +31,7 @@ flowchart TB
     S -.-> G
     S -.-> I
     L[Calendar version] -.-> H
-    M[Sherlock agent and AA360 skill: chat choice if unspecified, then one generator command] -.-> R
+    M[Sherlock agent and AA360 skill: chat choice if unspecified, design brief, model design, report command] -.-> R
     P[Large binaries remain unread] -.-> B
 ```
 
@@ -36,7 +40,9 @@ flowchart TB
 - **Sherlock custom agent** — user-facing investigation, report-level chat choice (its only question), one auto-approvable generator command with explicit `--report-level` and `--output-dir`, and documentation workflow. It relies on the generator's built-in validation instead of extra checks, scripts or clean-up commands.
 - **AA360 documentation skill** — mode-specific content boundaries, operational rules, and quality gates.
 - **Generator package** — export parsing, dependency analysis, process inference, graphics, Word assembly, and validation. `--output-dir` names a dated, versioned, mode-specific file in a process-specific folder, and a successful run prints `Validation: passed`.
-- **Map renderer (`sherlock_aa360.maps`)** — caller-scoped architecture atlas and per-bot workflow/stage sheets. The personal generator script imports this installed package module; installation still copies the generator entry script, not a second map implementation.
+- **Map renderer (`sherlock_aa360.maps`)** — caller-scoped architecture atlas and the deterministic fallback process and solution-architecture sheets. The personal generator script imports this installed package module; installation still copies the generator entry script, not a second map implementation.
+- **Design layer (`generator.py`)** — builds the strictly redacted design brief, validates model-authored phase/system designs against the source (action ownership, Catch separation, evidenced kinds and systems), and falls back to a deterministic design when no matching design file exists.
+- **Diagram validator (`sherlock_aa360.diagrams`)** — accepts only static SVG with page bounds, a 26 px minimum font and complete `data-sherlock` coverage keys, then renders each page in headless Edge or Chrome as an isolated `<img>`.
 - **Selective archive reader** — indexes ZIP64 archives and streams only manifest/task JSON without extraction.
 - **Normalized cache** — reuses parsed bot models based on manifest/task CRC fingerprints.
 - **Evidence-bundle writer** — produces small normalized JSON bundles; remote analysis requires strict redaction, while secret-only bundles remain for authorized local review.
@@ -48,7 +54,7 @@ flowchart TB
 
 The agent asks **"Which report would you like: High-level or Detailed?"** for every request whose mode is unspecified. Explicit `high-level`, `overview`, or `summary only` selects `high-level`; `detailed` or `full` selects `detailed`, without asking again. This is a chat interaction, not a native arbitrary VS Code agent toggle. The agent always passes the chosen `--report-level {high-level,detailed}`. Direct CLI/API calls and the PowerShell wrapper retain the `detailed` default.
 
-After the mode is known, the agent asks nothing else and runs exactly one command, `python -m sherlock_aa360 "<export>" --report-level <level> --output-dir "<shared workspace>"`. Its fixed shape lets a narrow VS Code `chat.tools.terminal.autoApprove` rule (see the README) approve it without matching chained or unusual commands. A zero exit code with `Validation: passed` is the completion signal; on failure the agent reports the `ERROR:` lines instead of running diagnostics.
+After the mode is known, the agent asks nothing else. It runs `python -m sherlock_aa360 "<export>" --design-brief --output-dir "<shared workspace>"`, reads the brief, writes the design JSON and SVG pages with file tools, then runs `python -m sherlock_aa360 "<export>" --report-level <level> --output-dir "<shared workspace>"`. Their fixed shape lets a narrow VS Code `chat.tools.terminal.autoApprove` rule (see the README) approve them without matching chained or unusual commands. A zero exit code with `Validation: passed` is the completion signal; design or diagram `ERROR:` lines are fixed in the design files and the report rerun, while other failures are reported instead of running diagnostics.
 
 Report level affects presentation only: discovery, the normalized model/cache, dependency resolution, source action counts, security policy, and bounded archive IO remain complete in both modes.
 
@@ -58,7 +64,9 @@ Report level affects presentation only: discovery, the normalized model/cache, d
 
 ## Map architecture and evidence
 
-Single-bot high-level reports use a workflow map. Multi-bot overviews use a **page-bounded architecture atlas per caller**. Each sheet identifies the caller and labelled source-to-target links. High fan-out is continued on additional sheets; stable bot IDs repeat for shared/cyclic references, while inventory sheets retain isolated bots. No discovered bot or relationship is removed to simplify a graph, and unresolved targets remain explicit warnings in either mode.
+Every report opens its maps with a model-drawn **solution architecture** (AA360 platform, Credential Vault, bots and the named systems they use) and a model-drawn **business-phase process map** per entry bot (every bot in detailed reports), with error handling on its own sheet. Sherlock never trusts the drawings: it checks the design against source evidence and each SVG against the safety, bounds, legibility and coverage contract in the [model-drawn diagrams reference](../.github/skills/aa360-bot-documentation/references/model-drawn-diagrams.md). Without a design, Sherlock draws deterministic fallback maps from the same phase model.
+
+Multi-bot overviews also use a **page-bounded architecture atlas per caller**. Each sheet identifies the caller and labelled source-to-target links. High fan-out is continued on additional sheets; stable bot IDs repeat for shared/cyclic references, while inventory sheets retain isolated bots. No discovered bot or relationship is removed to simplify a graph, and unresolved targets remain explicit warnings in either mode.
 
 An action call and a manifest dependency have different meanings. A dependency does not establish runtime execution or sequencing. Detailed reports add source-derived, business/application-aware stage maps for each bot; actual Catch descendants appear on separate Catch evidence pages rather than an unconditional normal-flow path.
 

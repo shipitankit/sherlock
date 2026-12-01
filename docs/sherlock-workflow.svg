@@ -31,9 +31,9 @@
   </g>
   <g id="shared-overview">
     <rect x="390" y="710" width="720" height="125" rx="18" fill="#fff" stroke="#b6c6d8" stroke-width="2" />
-    <text x="420" y="750" class="title">Derive shared evidence-based overview</text>
-    <text x="420" y="790" class="body">Purpose, applications, maps and subtask relationships</text>
-    <text x="420" y="819" class="small">Caller atlas for multiple bots; workflow map for a single bot</text>
+    <text x="420" y="750" class="title">Overview and model-designed diagrams</text>
+    <text x="420" y="790" class="body">Redacted brief; chat model draws architecture and phases</text>
+    <text x="420" y="819" class="small">SVG checked for evidence, safety and legibility; Sherlock maps as fallback</text>
   </g>
   <path id="source-to-index" d="M750 295 V350" class="flow" />
   <path id="index-to-model" d="M750 475 V530" class="flow" />

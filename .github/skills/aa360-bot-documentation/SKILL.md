@@ -34,29 +34,35 @@ Never ask the user to attach or upload a large AA360 ZIP. Process it locally by 
 
 ## Procedure
 
-A report request needs at most one question (the report level) and exactly one terminal command.
+A report request needs at most one question (the report level) and two terminal commands: a design brief and the report. The chat model designs the process map and architecture diagram in between.
 
 1. Identify the export input with the file search and read tools, not the terminal, and resolve the report-level choice above.
-2. Run the installed Sherlock package once, with an explicit report level and the shared workspace folder that contains the `Sherlock` project:
+2. Write the strictly redacted design brief, using the shared workspace folder that contains the `Sherlock` project:
+
+   `python -m sherlock_aa360 "<export>" --design-brief --output-dir "<shared workspace>"`
+
+3. Read the brief and [model-drawn diagrams](./references/model-drawn-diagrams.md). With the file edit tools, write `<Process>_Map_Design.json` at the printed target and hand-draw the SVG pages it lists: a solution architecture and a process map (with a separate error-handling view) for each entry bot, or each bot for detailed reports. Design each layout for this process rather than reusing a template.
+4. Run the report with an explicit report level:
 
    `python -m sherlock_aa360 "<export>" --report-level high-level --output-dir "<shared workspace>"`
 
-   For detailed output, use `--report-level detailed`. Sherlock creates `<Process>_Documentation\<Process>_AA360_Documentation_<yyyyMMdd>_v<version>_<High_Level|Detailed>.docx` in that folder, outside this Git repository, so the two reports never overwrite each other. Keep exactly this form, with double-quoted paths and nothing chained before or after it, so the command can be approved automatically.
+   For detailed output, use `--report-level detailed`. Sherlock creates `<Process>_Documentation\<Process>_AA360_Documentation_<yyyyMMdd>_v<version>_<High_Level|Detailed>.docx` in that folder, outside this Git repository, so the two reports never overwrite each other. Keep exactly these forms, with double-quoted paths and nothing chained before or after them, so the commands can be approved automatically. If the command prints design or diagram `ERROR:` lines, fix the JSON/SVG files and rerun it.
 
-3. Run no other command: no dependency checks (a missing dependency makes this command fail with install instructions), `--help`, ZIP inspection, validation or review scripts, or clean-up. Create no scratch files, never delete existing reports or requested evidence bundles, and do not read the `references/` files during a normal run.
-4. The command enforces [Security and Quality Rules](#security-and-quality-rules) on the finished document and exits non-zero with `ERROR:` lines if any check fails. Exit code 0 with `Validation: passed` means the report is complete. On failure, report the errors and stop; investigate only if the user asks.
-5. Report from the command summary:
+5. Run no other command: no dependency checks (a missing dependency makes the command fail with install instructions), `--help`, ZIP inspection, validation or review scripts, or clean-up. Never delete existing reports, design files or requested evidence bundles.
+6. The command enforces [Security and Quality Rules](#security-and-quality-rules) on the design, the SVG pages and the finished document, and exits non-zero with `ERROR:` lines if any check fails. Exit code 0 with `Validation: passed` means the report is complete. On a non-design failure, report the errors and stop; investigate only if the user asks.
+7. Report from the command summary:
    - task-bot count
    - entry/master bot selection
    - task relationships
    - resource dependency count
    - selected report level, total source action count, and rendered action-row count (zero for high-level; source count for detailed)
+   - map design origin (model-authored with model-drawn SVG pages, or deterministic fallback)
    - input mode and archive entries indexed
    - selected bytes read and extraction avoided
    - normalized-cache hit/miss state
    - output path
-6. Surface every unresolved task/subtask reference in either mode and in the final response. Explain that the target could not be resolved from the supplied export; recommend re-exporting with dependencies or checking the referenced path/name. Never hide the warning because the report is high-level.
-7. Link the generated Word document from the `Word:` line in the final response and summarize the selected mode and bot/action/dependency coverage. Distinguish source actions discovered from action rows rendered.
+8. Surface every unresolved task/subtask reference in either mode and in the final response. Explain that the target could not be resolved from the supplied export; recommend re-exporting with dependencies or checking the referenced path/name. Never hide the warning because the report is high-level.
+9. Link the generated Word document from the `Word:` line in the final response and summarize the selected mode and bot/action/dependency coverage. Distinguish source actions discovered from action rows rendered.
 
 The sections below describe what the generator produces and enforces. Use them to explain results or to maintain Sherlock; they are not extra steps during report generation.
 
@@ -78,24 +84,25 @@ Maintainer reference, not needed during report generation: [large-export process
 ### Shared high-level overview (both modes)
 
 1. **Process and Bot Overview** — brief evidence-based descriptions of the process and each bot's role, purpose, applications, and supported hand-offs. Do not speculate about missing business intent.
-2. **Process / Architecture Map**
-   - Single bot: a top-to-bottom workflow map derived from source-backed business stages.
-   - Multiple bots: a page-bounded architecture atlas per caller with labelled source-to-target call/dependency links. Reuse stable bot IDs across shared/cyclic references and continuation sheets; add bot inventory sheets for isolates.
+2. **Solution Architecture** — a model-drawn diagram of the AA360 platform (Control Room, Credential Vault, Bot Runner), every bot, and every system the bots use with its real name, data objects and labelled interactions.
+3. **End-to-End Process Map**
+   - Each entry bot: a model-drawn map of its business phases in source order, with systems, loops/decisions and a separate error-handling view.
+   - Multiple bots: also a page-bounded architecture atlas per caller with labelled source-to-target call/dependency links. Reuse stable bot IDs across shared/cyclic references and continuation sheets; add bot inventory sheets for isolates.
    - Keep all bots and relationships. Never force one unreadable global graph or treat dependencies as proof of execution order.
    - Bot inventory sheets contain bot descriptions, not resource inventories.
-3. **Subtasks and Relationships** — entry bots, subtasks, shared/cyclic relationships, call-versus-dependency semantics, and all unresolved-reference warnings.
+4. **Subtasks and Relationships** — entry bots, subtasks, shared/cyclic relationships, call-versus-dependency semantics, and all unresolved-reference warnings. (In the Word document this is section 2, "Bots and Subtasks".)
 
 High-level stops here: no Action Steps, configuration dumps, resource inventories, or technical Documentation Notes.
 
 ### Detailed additions only
 
-4. **Resource Dependencies** — included non-task files such as templates, scripts, drivers, and configuration resources; no AA360 package inventory.
-5. **Per-Bot Workflow Maps and Action Steps**
-   - Include detailed business/application-aware stage maps for every task bot, with separate Catch evidence pages.
+5. **Resource Dependencies** — included non-task files such as templates, scripts, drivers, and configuration resources; no AA360 package inventory.
+6. **Per-Bot Workflow Maps and Action Steps**
+   - Include business-phase process maps for every task bot, with a separate error-handling view, and group action rows under phase headings.
    - Include every nested action, Catch/Else branch, disabled action, attribute, and return mapping.
    - Use compact AA360 List-style paragraphs with nesting rather than per-action tables.
    - Render Recorder actions as readable control interactions rather than serialized UI-object data.
-6. **Documentation Notes** — technical evidence for redaction, dependency resolution, coverage, source hash, streaming, and cache behavior.
+7. **Documentation Notes** — technical evidence for redaction, dependency resolution, coverage, map-design origin, source hash, streaming, and cache behavior.
 
 ## Multi-Bot and Dependency Rules
 
@@ -128,7 +135,7 @@ Maintainer reference, not needed during report generation: [multi-bot coverage](
 - Never merge across application/business boundaries merely to force 16 stages. Retain all relationships/bots across multiple atlas sheets.
 - Use C4/flowchart-inspired conventions with explicit legends; do not claim BPMN compliance or fabricate actions, decisions, or conditional labels.
 
-Maintainer reference, not needed during report generation: [process-map design](./references/process-map-design.md).
+Maintainer reference, not needed during report generation: [process-map design](./references/process-map-design.md). Needed during report generation: [model-drawn diagrams](./references/model-drawn-diagrams.md).
 
 ## Recorder and UI Automation Formatting
 
@@ -159,4 +166,7 @@ The generator applies these rules and checks them automatically on every run; a 
 - Validate that detailed normal maps contain no Catch descendants, empty UI stages, or prohibited generic labels; check separate Catch evidence pages.
 - For ZIP inputs, validate that full extraction was avoided and report the selected-byte ratio.
 - Validate strict evidence bundles for schema, size, required bot/action coverage and sensitive-value redaction.
+- Validate model-authored designs against the source: every action owned by exactly one phase, Catch actions only in exception phases, evidenced phase kinds and systems, and a named system and flow for every evidenced system kind.
+- Accept model-drawn SVG pages only when they are static (no scripts, foreign objects, external references, entities or event handlers), 1500 px wide and at most 1850 px high, use fonts of at least 26 px, and tag every bot, system and phase exactly once with text showing its name or title. Render them locally in a headless browser as isolated images.
+- Never commit design briefs, design JSON or SVG diagrams; they contain internal process content.
 - Ensure at least one process-map image is embedded and no tables are present.

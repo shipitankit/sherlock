@@ -1,6 +1,6 @@
 # Sherlock
 
-![Version](https://img.shields.io/badge/version-2026.11.25-17365D)
+![Version](https://img.shields.io/badge/version-2026.12.02-17365D)
 ![Python](https://img.shields.io/badge/python-3.11%2B-2F75B5)
 
 **Sherlock** is a custom GitHub Copilot agent and Python package that investigates Automation Anywhere 360 exports and produces validated **High-level** or **Detailed** Word reports with evidence-based business and architecture maps.
@@ -20,6 +20,7 @@ The diagram shows complete local discovery shared by both report levels, followe
 - Reconstructs bot calls from manifests and action configurations.
 - Requires task-specific evidence for action calls; ordinary application/script launches are not missing subtasks, while genuine unresolved targets remain visible in both report modes.
 - Builds readable caller-scoped architecture atlases for multi-bot exports and a workflow map for single bots; detailed reports add per-bot stage maps.
+- Lets the chat model design the solution architecture and business-phase process maps: Sherlock writes a strictly redacted design brief, the model writes a phase/system design and hand-draws SVG pages, and Sherlock checks them against the source evidence, enforces a static-SVG safety and legibility contract, and renders them locally with a headless browser.
 - Identifies business purpose, bot role, applications, SQL operations, files, email subjects, Recorder interactions, outputs, and exception paths.
 - Offers a brief process/bot overview or the same overview plus resources, compact AA360 List-style action rows, complete readable configuration, and technical notes.
 - Removes encoded Recorder blobs and raw HTML while retaining actionable details.
@@ -36,7 +37,7 @@ Example layout:
 Projects\
 ├── Sherlock\                         # version-controlled source
 └── My_Process_Documentation\         # local generated output
-    └── My_Process_AA360_Documentation_20261125_v2026.11.25_High_Level.docx
+    └── My_Process_AA360_Documentation_20261202_v2026.12.02_High_Level.docx
 ```
 
 ## Quick start
@@ -52,18 +53,26 @@ Select the **Sherlock** agent in Copilot Chat and ask:
 
 Sherlock asks **"Which report would you like: High-level or Detailed?"** whenever the request leaves the mode unspecified. Requests that already say **high-level**, **overview**, or **summary only** select High-level; **detailed** or **full** selects Detailed without another question. The choice is made in chat, not through a native arbitrary VS Code agent toggle.
 
-That is the only question. Sherlock then finds the export with file search and runs one command, which writes the report and validates it before printing the summary:
+That is the only question. Sherlock then finds the export with file search and runs two commands. The first writes a strictly redacted design brief:
+
+```powershell
+python -m sherlock_aa360 "<export>" --design-brief --output-dir "<shared workspace>"
+```
+
+The chat model reads the brief, writes `<Process>_Map_Design.json` (business phases, systems and flows) and hand-draws the SVG pages for the solution architecture and process maps, following [model-drawn diagrams](.github/skills/aa360-bot-documentation/references/model-drawn-diagrams.md). The second command validates that design and the SVG pages, renders them, and writes and validates the report before printing the summary:
 
 ```powershell
 python -m sherlock_aa360 "<export>" --report-level <high-level|detailed> --output-dir "<shared workspace>"
 ```
 
-It runs no dependency checks, ZIP inspection, review scripts or clean-up commands, and replies with the Word link plus a coverage summary. To run that one command without an approval prompt, add this rule to your VS Code user settings (**Preferences: Open User Settings (JSON)**):
+Without a design file, the report command falls back to Sherlock's own deterministic maps. Design briefs, design JSON and SVG files stay in the local process folder and are never committed.
+
+Sherlock runs no dependency checks, ZIP inspection, review scripts or clean-up commands, and replies with the Word link plus a coverage summary. To run these two commands without an approval prompt, add this rule to your VS Code user settings (**Preferences: Open User Settings (JSON)**):
 
 ```json
 {
   "chat.tools.terminal.autoApprove": {
-    "/^python -m sherlock_aa360 \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\" --report-level (?:high-level|detailed) --output-dir \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\"$/": {
+    "/^python -m sherlock_aa360 \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\" (?:--report-level (?:high-level|detailed)|--design-brief) --output-dir \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\"$/": {
       "approve": true,
       "matchCommandLine": true
     }
@@ -71,7 +80,7 @@ It runs no dependency checks, ZIP inspection, review scripts or clean-up command
 }
 ```
 
-The rule approves only that exact command with plain double-quoted paths. Anything chained before or after it, and paths containing `$`, backticks, `/` or other quote characters, still require approval.
+The rule approves only those exact commands with plain double-quoted paths. Anything chained before or after it, and paths containing `$`, backticks, `/` or other quote characters, still require approval.
 
 Install or refresh Sherlock in the personal VS Code profile. The installer writes the shared workspace (the folder that contains `Sherlock`) into the personal agent's command:
 
@@ -113,6 +122,8 @@ Maps flow top-to-bottom with measured card sizes and wrapping, approximately 8.7
 
 These are **C4/flowchart-inspired conventions, not BPMN compliance**. Design sources and short summaries are in the [process-map reference](.github/skills/aa360-bot-documentation/references/process-map-design.md). Maps render locally; no source/business data is sent to external diagram services.
 
+Model-drawn SVG pages must be static (no scripts, foreign objects, images, external references, entities or event handlers), 1500 px wide and at most 1850 px high, with fonts of at least 26 px, and must tag every bot, system and phase exactly once with `data-sherlock` keys on elements that show its name or title. Sherlock renders each accepted page inside a headless Microsoft Edge or Chrome as an `<img>`, so the browser itself also blocks scripts and external loads. Set `SHERLOCK_BROWSER` to use a specific browser executable.
+
 The wrapper preserves the process-specific sibling output folder and dated version naming, adding `High_Level` or `Detailed` to both DOCX and evidence JSON filenames so mode outputs do not overwrite each other. Direct CLI users either choose a filename with `--output` or pass `--output-dir`, which applies the same folder and file naming using the process name from the entry bot's repository folder.
 
 ## Large exports
@@ -148,7 +159,11 @@ See [large-export architecture](docs/large-export-architecture.md) for safety, c
 flowchart TB
     A[Local AA360 export] --> B[Selective discovery and normalized cache]
     B --> C[Full bot, action and dependency model]
-    C --> D[Evidence-based overview, maps and subtask warnings]
+    C --> D[Evidence-based overview and subtask warnings]
+    C --> M[Redacted design brief]
+    M --> N[Chat model designs phases, systems and SVG diagrams]
+    N --> O[Evidence, safety and legibility checks, local rendering]
+    O --> D
     D --> E{Selected report level}
     E -->|high-level| F[Overview only: no action rows or resource inventory]
     E -->|detailed| G[Same overview plus resources, per-bot maps, all actions and notes]
@@ -164,6 +179,7 @@ See [architecture](docs/architecture.md) for component and data-boundary details
 - Repository agent: `.github/agents/sherlock.agent.md`
 - Repository skill: `.github/skills/aa360-bot-documentation/SKILL.md`
 - Generator: `src/sherlock_aa360/generator.py`
+- SVG diagram validation and rendering: `src/sherlock_aa360/diagrams.py`
 
 The agent and skill are also suitable for personal-profile installation so Sherlock is available in every VS Code workspace.
 
@@ -183,7 +199,7 @@ An optional [GitHub Actions CI template](docs/github-actions-ci-template.yml) is
 Sherlock uses calendar versions:
 
 - Package/release version: `YYYY.MM.DD`
-- Current release: `2026.11.25` / `2026-11-25`
+- Current release: `2026.12.02` / `2026-12-02`
 - Git tag convention: `vYYYY.MM.DD` (created only when explicitly requested)
 - Release history: [CHANGELOG.md](CHANGELOG.md)
 - Generated file metadata records its generation date and source hash.

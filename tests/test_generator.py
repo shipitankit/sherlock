@@ -150,7 +150,8 @@ def test_multibot_document_and_maps(tmp_path: Path) -> None:
     action_rows = [paragraph for paragraph in document.paragraphs if paragraph.style.name == "AA360 Action"]
     image_count = sum("image" in relation.reltype for relation in document.part.rels.values())
     assert len(action_rows) == 3
-    assert image_count == 3
+    # Solution architecture, bot-relationship atlas and one process map per bot.
+    assert image_count == 4
     assert document.tables == []
 
 
@@ -350,7 +351,7 @@ def test_report_modes_share_overview_but_only_detailed_renders_actions_and_resou
     detailed = Document(outputs["detailed"])
     high_text = "\n".join(paragraph.text for paragraph in high.paragraphs)
     detailed_text = "\n".join(paragraph.text for paragraph in detailed.paragraphs)
-    overview = high_text.split("3. End-to-End Process Map")[0].split("1. Process Overview")[1]
+    overview = high_text.split("3. Solution Architecture")[0].split("1. Process Overview")[1]
     assert overview in detailed_text
     assert "payload.bin" not in high_text
     assert "payload.bin" in detailed_text
@@ -378,11 +379,13 @@ def test_single_bot_report_has_page_bounded_maps_and_mode_correct_rows(tmp_path:
     assert generator.validate_document(model, output, level) == []
     document = Document(output)
     assert document.inline_shapes
+    scopes = set()
     for shape in document.inline_shapes:
         metadata = json.loads(shape._inline.docPr.get("descr"))
-        assert metadata["scope"] == f"workflow:{model.bots[0].key}"
+        scopes.add(metadata["scope"])
         assert metadata["min_font"] >= 26
         assert shape.width == generator.Inches(7)
+    assert scopes == {"system-architecture", f"workflow:{model.bots[0].key}"}
     rows = [p for p in document.paragraphs if p.style.name == "AA360 Action"]
     assert len(rows) == (3 if level == "detailed" else 0)
 
@@ -398,9 +401,12 @@ def test_more_than_sixteen_stages_are_not_merged_or_relabelled_as_conditional(tm
     assert len(stages) == 24
     assert [sequence for stage in stages for sequence in stage.action_sequences] == list(range(1, 25))
     assert all("Conditional path" not in stage.detail for stage in stages)
-    pages = generator.bot_workflow_pages(model.bots[0], model)
-    assert len(pages) > 1
-    assert sum(len(page.item_keys) for page in pages) == 24
+    design = generator.deterministic_design(model)
+    phases = design.phases[model.bots[0].key]
+    assert Counter(sequence for phase in phases for sequence in phase.sequences) == Counter(range(1, 25))
+    assert all(phase.kind != "decision" for phase in phases)
+    pages = generator.process_pages(model.bots[0], model, design)
+    assert Counter(key for page in pages for key in page.item_keys) == Counter(phase.key for phase in phases)
 
 
 def test_step_boundaries_and_titles_are_preserved(tmp_path: Path) -> None:
@@ -493,14 +499,13 @@ def test_map_text_and_action_rows_are_sanitized(tmp_path: Path, monkeypatch: pyt
         action_node("Database", "connect", password="AnotherFixtureSecret"),
     ])
     captured = []
-    original = generator.workflow_map_pages
+    original = generator.process_flow_pages
 
-    def capture(title, subtitle, items, *, exception_items=None):
-        captured.extend(items)
-        captured.extend(exception_items or [])
-        return original(title, subtitle, items, exception_items=exception_items)
+    def capture(title, subtitle, steps, *, exception_steps=None):
+        captured.extend([title, subtitle, *steps, *(exception_steps or [])])
+        return original(title, subtitle, steps, exception_steps=exception_steps)
 
-    monkeypatch.setattr(generator, "workflow_map_pages", capture)
+    monkeypatch.setattr(generator, "process_flow_pages", capture)
     output = tmp_path / "redacted.docx"
     generator.write_document(model, output)
     text = "\n".join(p.text for p in Document(output).paragraphs)
@@ -516,7 +521,10 @@ def test_validator_detects_missing_map_coverage_and_wrong_mode(reports) -> None:
     model, outputs = reports
     output = outputs["high-level"]
     document = Document(output)
-    shape = document.inline_shapes[0]
+    shape = next(
+        shape for shape in document.inline_shapes
+        if json.loads(shape._inline.docPr.get("descr"))["scope"] == "architecture"
+    )
     metadata = json.loads(shape._inline.docPr.get("descr"))
     metadata["links"] = []
     metadata["items"] = []
@@ -627,6 +635,9 @@ def test_agent_command_matches_only_the_documented_auto_approval_rule() -> None:
     skill = (root / ".github" / "skills" / "aa360-bot-documentation" / "SKILL.md").read_text(encoding="utf-8")
     assert f"`{template}`" in agent
     assert f"`{template.replace('<high-level|detailed>', 'high-level')}`" in skill
+    brief = 'python -m sherlock_aa360 "<export>" --design-brief --output-dir "<shared workspace>"'
+    assert f"`{brief}`" in agent
+    assert f"`{brief}`" in skill
 
     export = r"C:\Users\analyst\Downloads\Export.20261028_105316.bxr019 (1).zip"
     workspace = r"P:\PRD\Robo Program\Bot Sharefiles\AS\Projects"
@@ -636,8 +647,10 @@ def test_agent_command_matches_only_the_documented_auto_approval_rule() -> None:
     }
     for command in commands.values():
         assert pattern.search(command), command
+    assert pattern.search(brief.replace("<export>", export).replace("<shared workspace>", workspace))
     command = commands["high-level"]
     for unsafe in (
+        command.replace("--report-level high-level", "--design-brief --report-level high-level"),
         command + '; "EXIT=$LASTEXITCODE"',
         command + " | Out-File log.txt",
         "cd C:\\Temp; " + command,
