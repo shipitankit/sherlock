@@ -40,11 +40,86 @@ Projects\
     └── My_Process_AA360_Documentation_20261202_v2026.12.02_High_Level.docx
 ```
 
+## Getting started (new team member)
+
+### 1. Prerequisites
+
+- Windows with **VS Code** and **GitHub Copilot Chat** signed in (agent mode available).
+- **Python 3.11+** on `PATH` (check with `python --version`).
+- **Microsoft Edge** (installed by default on Windows) or Chrome. Sherlock uses it headlessly to render the AI-drawn diagrams. If it is not in the standard install folder, set `SHERLOCK_BROWSER` to the `msedge.exe` or `chrome.exe` path.
+- Read access to the private `shipitankit/sherlock` GitHub repository, or a copy of this folder.
+
+### 2. Put Sherlock where your reports should go
+
+Reports are written **beside** the Sherlock folder, so clone or copy it into the folder that should hold the documentation:
+
+```powershell
+cd C:\Work\AA360                     # any folder you choose
+git clone https://github.com/shipitankit/sherlock.git Sherlock
+```
+
+```text
+C:\Work\AA360\
+├── Sherlock\                         # this repository
+└── <Process>_Documentation\          # created by Sherlock for each process
+```
+
+### 3. Install the Python package
+
+Install into the same `python` that the VS Code terminal uses, because the agent runs `python -m sherlock_aa360` there. An editable install picks up later `git pull` updates automatically:
+
+```powershell
+cd C:\Work\AA360\Sherlock
+python -m pip install -e ".[dev]"
+python -m sherlock_aa360 --help      # confirms the install
+```
+
+If you prefer a virtual environment, activate it in the terminal VS Code uses for chat (or select it with **Python: Select Interpreter**), otherwise the agent cannot find the package.
+
+### 4. Install the Sherlock agent and skill
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-personal-agent.ps1
+```
+
+This copies the agent to `%APPDATA%\Code\User\prompts\sherlock.agent.md` and the skill to `%USERPROFILE%\.copilot\skills\aa360-bot-documentation`, with your report folder (the folder that contains `Sherlock`) written into the agent's commands. Rerun it after every `git pull` or if you move the folder. Then reload VS Code (**Developer: Reload Window**).
+
+### 5. Optional: allow Sherlock's two commands without approval prompts
+
+Add the `chat.tools.terminal.autoApprove` rule from [Quick start](#quick-start) to your VS Code user settings. Without it, VS Code asks you to approve each of the two commands.
+
+### 6. Generate a report
+
+1. Export the bot from the AA360 Control Room **with dependencies** and leave the ZIP in `Downloads` (no need to unzip it or attach it to chat).
+2. In Copilot Chat, open the agent picker and choose **Sherlock**. Choose a strong model (for example Claude Opus) in the model picker: the model writes the analysis and draws the diagrams.
+3. Ask, for example:
+
+   > Document Export.20261126_125827.jdoe.zip from Downloads. Detailed report.
+
+   If you do not say **high-level** or **detailed**, Sherlock asks which one you want.
+4. Sherlock then, without further questions:
+   - writes a design brief with literal secrets removed;
+   - writes the report narrative (executive summary, overview, inputs/outputs, business rules, controls, risks, improvements, AI opportunities) and draws the solution architecture and process maps;
+   - generates the Word report and validates it.
+5. It replies with a link to `<Process>_Documentation\<Process>_AA360_Documentation_<date>_v<version>_<High_Level|Detailed>.docx` and a coverage summary.
+
+### Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| **Sherlock** is not in the agent picker | Rerun step 4 and reload VS Code. |
+| `No module named sherlock_aa360` | Install with the same `python` the terminal uses (step 3), or activate your virtual environment. |
+| `Permission denied` on the `.docx` | Close the report in Word and ask Sherlock to run again. |
+| `No Microsoft Edge or Chrome executable was found` | Install Edge or Chrome, or set `SHERLOCK_BROWSER`. |
+| `Unresolved task references` in the summary | Re-export the bot with its dependencies; Sherlock never invents missing subtasks. |
+| Design or diagram `ERROR:` lines | Ask Sherlock to fix the design and rerun; it corrects its own JSON/SVG. |
+
+Never commit AA360 exports, generated reports, design briefs, design JSON or SVG files: they contain internal process details.
+
 ## Quick start
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev]"
 ```
 
 Select the **Sherlock** agent in Copilot Chat and ask:
