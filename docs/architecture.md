@@ -26,6 +26,14 @@ flowchart TB
     I --> J[Local shared output folder]
     D -. explicit optional request .-> N[Strict thin evidence bundle]
     N -. only approved remote-analysis artifact .-> O[Remote analysis]
+    R -->|pad| PB[Secrets-redacted PAD brief]
+    PB --> PA{GITHUB_TOKEN set?}
+    PA -->|yes| PM[GitHub Models: one call, then per-phase calls]
+    PA -->|no or API failure, exit 3| PC[Chat model writes PAD design and SVG]
+    PM --> PV[PAD coverage, action-name, variable, subflow and secret checks]
+    PC --> PV
+    PV --> PD[PAD migration guide DOCX]
+    PD --> J
 
     S[Credential and secret policy] -.-> E
     S -.-> G
@@ -41,7 +49,8 @@ flowchart TB
 - **AA360 documentation skill** — mode-specific content boundaries, operational rules, and quality gates.
 - **Generator package** — export parsing, dependency analysis, process inference, graphics, Word assembly, and validation. `--output-dir` names a dated, versioned, mode-specific file in a process-specific folder, and a successful run prints `Validation: passed`.
 - **Map renderer (`sherlock_aa360.maps`)** — caller-scoped architecture atlas and the deterministic fallback process and solution-architecture sheets. The personal generator script imports this installed package module; installation still copies the generator entry script, not a second map implementation.
-- **Design layer (`generator.py`)** — builds the design brief (secrets-only or strict redaction), validates model-authored phase/system designs against the source (action ownership, Catch separation, evidenced kinds and systems) and the AI narrative (completeness, length, HTML, secret-like text and evidence ranges), and falls back to a deterministic design when no matching design file exists. Sherlock calls no AI service; the agent's chat model is the AI.
+- **Design layer (`generator.py`)** — builds the design brief (secrets-only or strict redaction), validates model-authored phase/system designs against the source (action ownership, Catch separation, evidenced kinds and systems) and the AI narrative (completeness, length, HTML, secret-like text and evidence ranges), and falls back to a deterministic design when no matching design file exists. The report narrative and map design come from the agent's chat model; only the PAD layer calls an AI service.
+- **PAD layer (`sherlock_aa360.pad`)** — `--report-level pad`. Writes a secrets-redacted PAD brief, obtains an AI translation from GitHub Models (`GITHUB_TOKEN`) or, with exit code 3, from the chat model, validates it (each enabled action translated once, disabled actions skipped once, known PAD action names, declared variables, existing subflows, placeholder-only sensitive variables, no HTML or secrets, safe SVG) and renders the migration guide. Saved designs are reused, so reruns make no API calls.
 - **Diagram validator (`sherlock_aa360.diagrams`)** — accepts only static SVG with page bounds, a 26 px minimum font and complete `data-sherlock` coverage keys, then renders each page in headless Edge or Chrome as an isolated `<img>`.
 - **Selective archive reader** — indexes ZIP64 archives and streams only manifest/task JSON without extraction.
 - **Normalized cache** — reuses parsed bot models based on manifest/task CRC fingerprints.

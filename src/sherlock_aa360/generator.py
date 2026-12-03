@@ -97,7 +97,7 @@ BINARY_SUFFIXES = {
     ".exe",
 }
 CALL_PATTERN = re.compile(r"(?i)(run|execute|task|subtask|bot)")
-PARSER_VERSION = "2026.12.02"
+PARSER_VERSION = "2026.12.03"
 REPORT_LEVELS = ("high-level", "detailed")
 CACHE_SCHEMA = "sherlock-aa360-cache/v1"
 EVIDENCE_SCHEMA = "sherlock-aa360-evidence/v1"
@@ -4109,8 +4109,9 @@ def parse_args() -> argparse.Namespace:
         help="Folder in which Sherlock creates <Process>_Documentation and names a dated, versioned, mode-specific report",
     )
     parser.add_argument(
-        "--report-level", choices=REPORT_LEVELS, default="detailed",
-        help="high-level: purpose, maps and subtasks only; detailed: overview plus all actions (default)",
+        "--report-level", choices=(*REPORT_LEVELS, "pad"), default="detailed",
+        help="high-level: purpose, maps and subtasks only; detailed: overview plus all actions (default); "
+             "pad: AI-translated Power Automate Desktop migration guide",
     )
     parser.add_argument("--cache-dir", type=Path, help="Normalized-model cache directory")
     parser.add_argument("--no-cache", action="store_true", help="Disable normalized-model cache reads and writes")
@@ -4162,6 +4163,11 @@ def main() -> int:
                 bundle_path = args.evidence_bundle.expanduser().resolve()
                 write_evidence_bundle(model, bundle_path, args.bundle_redaction)
                 print(f"Evidence bundle: {bundle_path} ({bundle_path.stat().st_size:,} bytes, {args.bundle_redaction} redaction)")
+            if not args.bundle_only and args.report_level == "pad":
+                from sherlock_aa360 import pad
+                if output is None:
+                    output = pad.pad_output(model, args.output_dir.expanduser().resolve())
+                return pad.run(model, source, output)
             if not args.bundle_only:
                 if output is None:
                     output = documentation_output(model, args.output_dir.expanduser().resolve(), args.report_level)

@@ -630,11 +630,12 @@ def test_agent_command_matches_only_the_documented_auto_approval_rule() -> None:
     # VS Code evaluates the rule as a JavaScript regex without flags, so \w is ASCII-only.
     pattern = re.compile(key[1:-1], re.ASCII)
 
-    template = 'python -m sherlock_aa360 "<export>" --report-level <high-level|detailed> --output-dir "<shared workspace>"'
+    template = 'python -m sherlock_aa360 "<export>" --report-level <high-level|detailed|pad> --output-dir "<shared workspace>"'
     agent = (root / ".github" / "agents" / "sherlock.agent.md").read_text(encoding="utf-8")
     skill = (root / ".github" / "skills" / "aa360-bot-documentation" / "SKILL.md").read_text(encoding="utf-8")
     assert f"`{template}`" in agent
-    assert f"`{template.replace('<high-level|detailed>', 'high-level')}`" in skill
+    assert f"`{template.replace('<high-level|detailed|pad>', 'high-level')}`" in skill
+    assert f"`{template.replace('<high-level|detailed|pad>', 'pad')}`" in skill
     brief = 'python -m sherlock_aa360 "<export>" --design-brief --output-dir "<shared workspace>"'
     assert f"`{brief}`" in agent
     assert f"`{brief}`" in skill
@@ -642,8 +643,8 @@ def test_agent_command_matches_only_the_documented_auto_approval_rule() -> None:
     export = r"C:\Users\analyst\Downloads\Export.20261028_105316.bxr019 (1).zip"
     workspace = r"P:\PRD\Robo Program\Bot Sharefiles\AS\Projects"
     commands = {
-        level: template.replace("<export>", export).replace("<high-level|detailed>", level).replace("<shared workspace>", workspace)
-        for level in generator.REPORT_LEVELS
+        level: template.replace("<export>", export).replace("<high-level|detailed|pad>", level).replace("<shared workspace>", workspace)
+        for level in (*generator.REPORT_LEVELS, "pad")
     }
     for command in commands.values():
         assert pattern.search(command), command

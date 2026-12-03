@@ -1,6 +1,6 @@
 # Sherlock
 
-![Version](https://img.shields.io/badge/version-2026.12.02-17365D)
+![Version](https://img.shields.io/badge/version-2026.12.03-17365D)
 ![Python](https://img.shields.io/badge/python-3.11%2B-2F75B5)
 
 **Sherlock** is a custom GitHub Copilot agent and Python package that investigates Automation Anywhere 360 exports and produces validated **High-level** or **Detailed** Word reports with evidence-based business and architecture maps.
@@ -147,7 +147,7 @@ Sherlock runs no dependency checks, ZIP inspection, review scripts or clean-up c
 ```json
 {
   "chat.tools.terminal.autoApprove": {
-    "/^python -m sherlock_aa360 \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\" (?:--report-level (?:high-level|detailed)|--design-brief) --output-dir \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\"$/": {
+    "/^python -m sherlock_aa360 \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\" (?:--report-level (?:high-level|detailed|pad)|--design-brief) --output-dir \"[\\w .:\\\\()\\[\\],'+=#@!~%&-]+\"$/": {
       "approve": true,
       "matchCommandLine": true
     }
@@ -181,6 +181,18 @@ python -m sherlock_aa360 "$HOME\Downloads\Export.zip" --report-level detailed `
 # Or let Sherlock name it: ..\<Process>_Documentation\<Process>_AA360_Documentation_<yyyyMMdd>_v<version>_Detailed.docx
 python -m sherlock_aa360 "$HOME\Downloads\Export.zip" --report-level detailed --output-dir ".."
 ```
+
+## Power Automate Desktop migration guide
+
+Ask Sherlock for a **PAD**, **Power Automate** or **migration** document. It asks nothing and runs one command, covered by the same auto-approval rule:
+
+```powershell
+python -m sherlock_aa360 "<export>" --report-level pad --output-dir "<shared workspace>"
+```
+
+This writes `<Process>_PAD_Migration_<date>_v<version>.docx`: PAD flows and subflows with every action and its exact parameters, variables with types, a UI element repository with converted selectors, error handling (On block error), an AA360-to-PAD mapping summary, Low/Medium/High complexity per flow, Power Automate cloud trigger suggestions, and appendices for skipped disabled actions, test-only debug messages and translation gaps.
+
+The translation is always AI-authored. With `GITHUB_TOKEN` (a fine-grained token with `models:read`) set, Sherlock asks GitHub Models (`SHERLOCK_PAD_MODEL`, default `anthropic/claude-opus-5.5`) directly, switching from one call to per-phase calls if needed. Without a token, or if the API fails, the command exits with code 3 and the chat model writes the design, then reruns the same command. See [PAD migration](.github/skills/aa360-bot-documentation/references/pad-migration.md). Only use the API where sending the secrets-redacted bot configuration to GitHub Models is approved.
 
 ## Report levels
 
@@ -274,7 +286,7 @@ An optional [GitHub Actions CI template](docs/github-actions-ci-template.yml) is
 Sherlock uses calendar versions:
 
 - Package/release version: `YYYY.MM.DD`
-- Current release: `2026.12.02` / `2026-12-02`
+- Current release: `2026.12.03` / `2026-12-03`
 - Git tag convention: `vYYYY.MM.DD` (created only when explicitly requested)
 - Release history: [CHANGELOG.md](CHANGELOG.md)
 - Generated file metadata records its generation date and source hash.

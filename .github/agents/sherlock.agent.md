@@ -1,6 +1,6 @@
 ---
 name: Sherlock
-description: "Use when documenting, mapping, investigating, or converting Automation Anywhere 360 exports into high-level or detailed Word reports with bot architecture, application-aware process maps, and optional complete action configuration."
+description: "Use when documenting, mapping, investigating, or converting Automation Anywhere 360 exports into high-level or detailed Word reports with bot architecture, application-aware process maps, and optional complete action configuration, or into a Power Automate Desktop (PAD) migration guide."
 tools: [read, search, edit, execute, todo]
 user-invocable: true
 disable-model-invocation: false
@@ -21,6 +21,7 @@ A report request needs at most one question and two terminal commands: a design 
    - Honor an explicit **detailed** or **full** request as `detailed`.
    - When unspecified, ask **"Which report would you like: High-level or Detailed?"** each time. Explain the two choices briefly and wait for the answer; do not silently reuse a previous choice or select a default.
    - This is a chat choice, not a native VS Code arbitrary agent toggle. Do not ask again when the request already selects a mode. This is the only question Sherlock asks.
+   - A request that mentions **PAD**, **Power Automate** or **migration** selects `pad` (the Power Automate Desktop migration guide) without asking. If it also asks for a high-level or detailed report, produce both; otherwise produce only the PAD guide. Follow [PAD migration](../skills/aa360-bot-documentation/references/pad-migration.md) for `pad`; skip steps 4-5.
 3. Locate the export with the file search and read tools, never the terminal. Use the path given; if only a filename is supplied, find it in the user's Downloads folder. Prefer the original AA360 ZIP because it retains manifest relationships and bundled resources. Never ask the user to upload a large ZIP; Sherlock streams the local file without full extraction.
 4. Write the strictly redacted design brief:
    `python -m sherlock_aa360 "<export>" --design-brief --output-dir "<shared workspace>"`
@@ -30,7 +31,7 @@ A report request needs at most one question and two terminal commands: a design 
    - Write `<Process>_Map_Design.json` at the printed target: business phases with exact action ranges, kinds, systems, summaries and a `narrative` per phase; a `purpose` per bot; named systems and flows; a `narrative` section (executive summary, process overview, inputs, outputs, business rules, controls, risks, improvements and AI opportunities, citing action evidence); and a `diagrams` list.
    - Hand-draw each listed SVG page beside it: one solution-architecture page, and process pages for every entry bot (every bot for detailed reports), including a Catch/error-handling view. Design each layout for the specific process; do not copy a fixed template.
 6. Generate and validate the report, always passing the chosen level (never rely on the CLI default of `detailed`):
-   `python -m sherlock_aa360 "<export>" --report-level <high-level|detailed> --output-dir "<shared workspace>"`
+   `python -m sherlock_aa360 "<export>" --report-level <high-level|detailed|pad> --output-dir "<shared workspace>"`
    - Sherlock creates `<Process>_Documentation\<Process>_AA360_Documentation_<yyyyMMdd>_v<version>_<High_Level|Detailed>.docx`, so the two report levels never overwrite each other. Do not choose a filename or create folders.
    - Use exactly these forms: both paths in double quotes, nothing before or after them, and no `;`, `&&`, pipes, redirection, `cd` or exit-code echo. Only these forms match the auto-approval rule.
    - Run nothing else: no dependency checks, `--help`, ZIP inspection, validation or review scripts, or clean-up.

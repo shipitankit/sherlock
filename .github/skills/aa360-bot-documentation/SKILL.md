@@ -31,6 +31,11 @@ Never ask the user to attach or upload a large AA360 ZIP. Process it locally by 
 - **High-level:** only brief evidence-based process/bot descriptions, process/architecture maps, and subtasks with call/dependency semantics and unresolved-reference warnings. No action rows, configuration dumps, resource inventories, or technical Documentation Notes section.
 - **Detailed:** the same high-level overview plus resource dependencies, detailed per-bot workflow/stage maps, all action/configuration evidence including disabled/Catch/Else actions, and technical Documentation Notes.
 - Mode changes presentation, not discovery: retain the full source model, resource/dependency resolution, security checks, and unresolved-reference warnings in both modes.
+- **PAD migration guide:** a request mentioning **PAD**, **Power Automate** or **migration** selects `pad` without asking (plus a report only when one is also requested). It needs one command, with no design brief step:
+
+   `python -m sherlock_aa360 "<export>" --report-level pad --output-dir "<shared workspace>"`
+
+   Follow [PAD migration](./references/pad-migration.md). The command uses GitHub Models when `GITHUB_TOKEN` is set; exit code 3 means you, the chat model, must write the PAD design and rerun the same command.
 
 ## Procedure
 

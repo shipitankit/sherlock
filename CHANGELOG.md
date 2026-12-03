@@ -2,6 +2,24 @@
 
 All notable changes use calendar versions in `YYYY.MM.DD` format.
 
+## [2026.12.03] - 2026-12-03
+
+### Added
+
+- `--report-level pad`: an AI-translated Power Automate Desktop migration guide (`<Process>_PAD_Migration_<date>_v<version>.docx`) with flows, subflows, every action with exact PAD parameters, variables, a UI element repository, error handling, an AA360-to-PAD mapping summary, complexity ratings, cloud trigger suggestions and appendices for skipped disabled actions, test-only steps and gaps.
+- `pad.py`. The translation is AI-authored only: Sherlock calls GitHub Models (`GITHUB_TOKEN`, `SHERLOCK_PAD_MODEL`, default `anthropic/claude-opus-5.5`) in one call with one correction round, falls back to per-phase calls, and otherwise exits with code 3 so the chat model writes `<Process>_PAD_Design.json` (part files allowed). Saved designs are reused on reruns.
+- PAD validation: every enabled action translated exactly once, disabled actions listed once as skipped, PAD action names from a known-action list, declared variables, existing subflows, placeholder-only sensitive variables, no HTML or secrets, and safe SVG subflow diagrams.
+- `pad-migration.md` skill reference and `tests/test_pad.py`.
+
+### Changed
+
+- PAD uses the existing report command form, so the extended auto-approval rule adds no approval prompt, and PAD requests (PAD, Power Automate, migration) need no question.
+- Synchronized package, parser, README and release metadata to `2026.12.03`.
+
+### Security
+
+- With `GITHUB_TOKEN` set, the secrets-redacted PAD brief is sent to GitHub Models over HTTPS. The token is read from the environment only and never printed or saved; model output is validated before use.
+
 ## [2026.12.02] - 2026-12-02
 
 ### Added

@@ -18,6 +18,8 @@ flowchart LR
     G --> H[Local DOCX generation]
     G --> I[Strict thin evidence bundle]
     I -. optional small upload .-> J[Remote agent]
+    G --> P[Secrets-redacted PAD brief]
+    P -. only when GITHUB_TOKEN is set .-> Q[GitHub Models PAD translation]
     K[JARs, PNGs, workbooks and binaries] --> L[Remain unread inside ZIP]
 ```
 
