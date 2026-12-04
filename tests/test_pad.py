@@ -75,6 +75,8 @@ def test_valid_pad_design_renders_and_validates(tmp_path: Path) -> None:
     assert pad.validate_pad_document(model, parsed, output, rendered) == []
     text = "\n".join(cell.text for grid in Document(output).tables for row in grid.rows for cell in row.cells)
     assert "Copy file(s)" in text and pad.TEST_ONLY_NOTE in text
+    assert pad.DISABLED_LABEL in text
+    assert f'w:fill="{pad.DISABLED_FILL}"' in Document(output).element.xml
     assert "FixtureLiteralSecret" not in text
 
 

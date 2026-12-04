@@ -45,6 +45,10 @@ CHUNK_CONFIG_LIMIT = 800
 EXIT_NEEDS_CHAT_MODEL = 3
 GAP = "GAP"
 TEST_ONLY_NOTE = "Test only - remove before production"
+DISABLED_LABEL = "Skipped – disabled in AA360"
+DISABLED_FILL = "D5D8DC"
+GAP_FILL = "FADBD8"
+TEST_ONLY_FILL = "FCF3CF"
 COMPLEXITY_RATINGS = ("Low", "Medium", "High")
 UNSOURCED_ACTIONS = frozenset({"End", "Else", "End region"})
 SENSITIVE_PLACEHOLDER = re.compile(r"^(?:|\{\{[A-Z0-9_]{1,60}\}\})$")
@@ -994,6 +998,25 @@ def aa_label(bot: g.Bot, sequences: tuple[int, ...]) -> str:
     return g.format_ranges(sequences) if sequences else "Added"
 
 
+def disabled_rows(flow: PadFlow, design: PadDesign, bot: g.Bot) -> dict[tuple[str, int], list[list[str]]]:
+    """Grey rows for disabled AA360 actions, anchored after the step holding the preceding enabled action."""
+    by_sequence = {action.sequence: action for action in bot.actions}
+    owner = {sequence: (sub.name, index) for sub in flow.subflows
+             for index, step in enumerate(sub.steps, 1) for sequence in step.sequences}
+    anchored: dict[tuple[str, int], list[list[str]]] = defaultdict(list)
+    for item in design.skipped:
+        if item["bot"] != flow.bot_id:
+            continue
+        for start, end in g.sequence_ranges(item["sequences"]):
+            previous = max((sequence for sequence in owner if sequence < start), default=None)
+            anchor = owner[previous] if previous is not None else ("Main", 0)
+            titles = [str(g.sanitize(g.action_title(by_sequence[s]))) for s in range(start, end + 1)]
+            shown = "; ".join(titles[:4]) + (f"; … {len(titles) - 4} more" if len(titles) > 4 else "")
+            anchored[anchor].append(["–", DISABLED_LABEL, "", "", g.format_ranges(range(start, end + 1)),
+                                     f"{item['reason']} AA360 actions: {shown}"])
+    return anchored
+
+
 def write_pad_document(model: g.ExportModel, design: PadDesign, output: Path, source_name: str) -> int:
     document = Document()
     section = document.sections[0]
@@ -1039,16 +1062,31 @@ def write_pad_document(model: g.ExportModel, design: PadDesign, output: Path, so
           [1.6, 1.1, 1.5, 0.7, 2.4])
 
     document.add_heading("5. Flows, Subflows and Actions", 1)
+    legend = document.add_paragraph()
+    legend.add_run("Row colours: ").bold = True
+    for label, fill in (("grey = AA360 action disabled, not migrated", DISABLED_FILL),
+                        ("yellow = test-only step", TEST_ONLY_FILL), ("red = gap, no PAD equivalent", GAP_FILL)):
+        run = legend.add_run(f" {label} ")
+        shading = OxmlElement("w:shd")
+        shading.set(qn("w:val"), "clear")
+        shading.set(qn("w:color"), "auto")
+        shading.set(qn("w:fill"), fill)
+        run._r.get_or_add_rPr().append(shading)
+        legend.add_run("  ")
     rendered = 0
     for flow in design.flows:
         bot = model.bot_by_key[flow.bot_key]
         by_sequence = {action.sequence: action for action in bot.actions}
+        anchored = disabled_rows(flow, design, bot)
         document.add_heading(f"Flow {flow.name}", 2)
         for sub in flow.subflows:
             document.add_heading(f"Subflow {sub.name}", 3)
             if sub.purpose:
                 document.add_paragraph(sub.purpose)
             rows, fills = [], []
+            for row in anchored.get((sub.name, 0), []):
+                rows.append(row)
+                fills.append(DISABLED_FILL)
             for index, step in enumerate(sub.steps, 1):
                 indent = "    " * step.level
                 name = "GAP – no PAD equivalent" if step.action == GAP else f"{step.module}: {step.action}"
@@ -1065,10 +1103,13 @@ def write_pad_document(model: g.ExportModel, design: PadDesign, output: Path, so
                 rows.append([str(index), indent + name,
                              "\n".join(f"{key}: {value}" for key, value in step.parameters.items()),
                              ", ".join(step.outputs), aa_label(bot, step.sequences), "\n".join(notes)])
-                fills.append("FADBD8" if step.action == GAP else "FCF3CF" if step.test_only else None)
+                fills.append(GAP_FILL if step.action == GAP else TEST_ONLY_FILL if step.test_only else None)
+                rendered += 1
+                for row in anchored.get((sub.name, index), []):
+                    rows.append(row)
+                    fills.append(DISABLED_FILL)
             table(document, ["#", "PAD action", "Parameters", "Outputs", "AA360", "Notes"], rows,
                   [0.3, 1.8, 2.6, 0.9, 0.6, 1.3], fills)
-            rendered += len(rows)
 
     document.add_heading("6. Error Handling", 1)
     for item in design.lists["error_handling"]:
@@ -1112,7 +1153,7 @@ def write_pad_document(model: g.ExportModel, design: PadDesign, output: Path, so
         for sequence in item["sequences"]:
             rows.append([item["bot"], str(sequence), str(g.sanitize(g.action_title(by_sequence[sequence]))), item["reason"]])
     if rows:
-        table(document, ["Bot", "AA360", "Action", "Reason"], rows, [0.5, 0.6, 3.2, 2.9])
+        table(document, ["Bot", "AA360", "Action", "Reason"], rows, [0.5, 0.6, 3.2, 2.9], [DISABLED_FILL] * len(rows))
     else:
         document.add_paragraph("No disabled actions.")
 

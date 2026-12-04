@@ -10,6 +10,7 @@ All notable changes use calendar versions in `YYYY.MM.DD` format.
 - `pad.py`. The translation is AI-authored only: Sherlock calls GitHub Models (`GITHUB_TOKEN`, `SHERLOCK_PAD_MODEL`, default `anthropic/claude-opus-5.5`) in one call with one correction round, falls back to per-phase calls, and otherwise exits with code 3 so the chat model writes `<Process>_PAD_Design.json` (part files allowed). Saved designs are reused on reruns.
 - PAD validation: every enabled action translated exactly once, disabled actions listed once as skipped, PAD action names from a known-action list, declared variables, existing subflows, placeholder-only sensitive variables, no HTML or secrets, and safe SVG subflow diagrams.
 - `pad-migration.md` skill reference and `tests/test_pad.py`.
+- Colour-coded PAD step tables: disabled AA360 actions appear as grey "Skipped – disabled in AA360" rows where they sat in the source flow, beside yellow test-only and red gap rows, with a legend; the Skipped appendix is grey too.
 
 ### Changed
 
